@@ -11,9 +11,10 @@ const FX = process.argv[2];
   page.on('framenavigated', (f) => { if (f === page.mainFrame()) console.log('NAV', f.url()); });
   await page.goto(process.env.APP_URL ?? 'http://localhost:4173/');
   await page.waitForFunction(() => globalThis.crossOriginIsolated, null, { timeout: 30000 }); // GitHub Pages: one reload via sw.js
-  await page.waitForSelector('.preset');
+  await page.waitForSelector('.type');
   const files = ['phone_rotated.jpg','tall_screenshot.png','panorama.webp','logo_transparent.png','small.jpg','iphone.heic','photo.avif','ultrahdr.jpg','photo.jxl','hdr.jxl','p3.jpg','apple-hdr.heic','apple-hdr-rot.heic','pq.heic','evil.jpg','pixel_bomb.png','batch.zip','bomb.zip'].map(f => `${FX}/${f}`);
-  await page.check('input[name="preset"][value="auto"]');
+  await page.$eval('input[name="type"][value="post"]', (el) => el.checked || el.click());
+  await page.$eval('input[name="preset"][value="auto"]', (el) => el.checked || el.click());
   await page.setInputFiles('#file', files);
   await page.waitForFunction(() => document.querySelector('#count').textContent.includes('photo'), null, { timeout: 30000 });
   await page.waitForTimeout(1500);

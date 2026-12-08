@@ -5,7 +5,9 @@ const OUT = process.argv[3];
 async function run(page, label, setup) {
   await page.goto(process.env.APP_URL ?? 'http://localhost:4173/');
   await page.waitForFunction(() => globalThis.crossOriginIsolated, null, { timeout: 30000 }); // GitHub Pages: one reload via sw.js
-  await page.waitForSelector('.preset');
+  await page.waitForSelector('.type');
+  // Options live in collapsed <details>; open them so the controls can be set.
+  await page.evaluate(() => document.querySelectorAll('details').forEach((d) => (d.open = true)));
   await page.setInputFiles('#file', ['phone_rotated.jpg', 'panorama.webp', 'iphone.heic', 'logo_transparent.png'].map((f) => `${FX}/${f}`));
   await page.waitForFunction(() => document.querySelector('#count').textContent.startsWith('4'));
   await setup(page);
@@ -24,24 +26,25 @@ async function run(page, label, setup) {
   page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
   await run(page, 'story-blur', async (p) => {
     // Story is the default preset — don't select it, so this also checks the default.
-    await p.check('input[name="bg"][value="blur"]');
+    await p.$eval('input[name="bg"][value="blur"]', (el) => el.checked || el.click());
   });
   await run(page, 'story-1440-crop', async (p) => {
     // The experimental 1440×2560 Story size (its radio group only shows for the Story preset).
-    await p.check('input[name="swidth"][value="1440"]');
-    await p.check('input[name="fit"][value="crop"]');
+    await p.$eval('input[name="swidth"][value="1440"]', (el) => el.checked || el.click());
+    await p.$eval('input[name="fit"][value="crop"]', (el) => el.checked || el.click());
   });
   await run(page, 'crop-45-carousel', async (p) => {
-    await p.check('input[name="preset"][value="portrait45"]');
-    await p.check('input[name="fit"][value="crop"]');
-    await p.check('input[name="width"][value="1080"]');
+    await p.$eval('input[name="type"][value="post"]', (el) => el.checked || el.click());
+    await p.$eval('input[name="preset"][value="portrait45"]', (el) => el.checked || el.click());
+    await p.$eval('input[name="fit"][value="crop"]', (el) => el.checked || el.click());
+    await p.$eval('input[name="width"][value="1080"]', (el) => el.checked || el.click());
   });
   await run(page, 'auto-carousel-border', async (p) => {
-    await p.check('input[name="preset"][value="auto"]');
-    await p.check('#carousel');
+    await p.$eval('input[name="type"][value="carousel"]', (el) => el.checked || el.click());
+    await p.$eval('input[name="preset"][value="auto"]', (el) => el.checked || el.click());
     await p.fill('#border', '6');
     await p.dispatchEvent('#border', 'input');
-    await p.check('input[name="bg"][value="#000000"]');
+    await p.$eval('input[name="bg"][value="#000000"]', (el) => el.checked || el.click());
   });
   await page.goto(process.env.APP_URL ?? 'http://localhost:4173/');
   await page.waitForFunction(() => globalThis.crossOriginIsolated, null, { timeout: 30000 }); // GitHub Pages: one reload via sw.js

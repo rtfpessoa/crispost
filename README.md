@@ -8,15 +8,15 @@ Get photos ready for Instagram at the highest quality it accepts. Everything run
 - Output: a progressive MozJPEG JPEG at the exact Instagram dimensions, with no EXIF/GPS. It is:
   - **sRGB**, or **Display P3** when the photo is wide-gamut
   - **Ultra HDR** (with a gain map) when the photo is HDR
-- Presets:
-  - **Story, Reel and Reel cover at 9:16 (the default)**
-  - Feed, keeping the photo's own ratio (clamped to what Instagram accepts)
-  - Feed 3:4, 4:5, 1:1 and 1.91:1
+- Choose by **what you're posting**, not by measurements:
+  - **Story** (the default) and **Reel cover**: full screen 9:16
+  - **Post** and **Carousel**, with a shape picker: Original (the photo's own ratio, kept within what Instagram accepts), Tall 3:4, Portrait 4:5, Square, Wide 1.91:1
+- Built for phones: a sticky action button, big touch targets, and **Save** through the share sheet (*Save Image* puts the untouched JPEG in your camera roll).
 - Fit modes:
   - **Pad**: no cropping. The padding can be white, black, a custom colour or a blurred copy of the photo.
   - **Crop**: you choose the anchor (top/left, centre, bottom/right).
   - Either mode can add an optional uniform border.
-- Carousel mode gives every slide the first slide's shape. Instagram does this anyway, so you choose the shape instead of Instagram.
+- Carousel gives every slide the first slide's shape and size. Instagram crops to the first slide anyway, so you choose the shape instead of Instagram.
 - Previews show overlays for the 3:4 profile-grid crop and the Story/Reel UI safe zones.
 
 Requires **Node.js 20.19+ or 22.12+**.

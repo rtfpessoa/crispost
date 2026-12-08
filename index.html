@@ -2,51 +2,121 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="referrer" content="no-referrer" />
     <meta name="color-scheme" content="light dark" />
-    <title>Crispost — get photos Instagram-ready at full quality, privately</title>
+    <meta name="theme-color" content="#f7f6fb" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#111015" media="(prefers-color-scheme: dark)" />
+    <meta name="description" content="Get photos ready for Instagram Stories, Reels and posts at the highest quality it accepts. Exact sizes, HDR and wide colour, 100% on your device." />
+    <title>Crispost — Instagram-ready photos at full quality, privately</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body>
-    <header class="top">
-      <div>
-        <h1>Crispost</h1>
-        <p class="tag">Resize, crop or pad photos to Instagram's exact specs at the highest quality it accepts.</p>
-      </div>
-      <p class="privacy" title="All decoding, resizing and encoding happens in your browser with WebAssembly. Nothing is uploaded.">
-        🔒 100% on-device — your photos are never uploaded
-      </p>
+    <header class="bar-top">
+      <a class="brand" href="./" aria-label="Crispost home">
+        <svg class="logo" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6d5dfc" /><stop offset="1" stop-color="#ff5c8a" /></linearGradient></defs><rect width="64" height="64" rx="16" fill="url(#lg)" /><rect x="21" y="12" width="22" height="40" rx="5" fill="none" stroke="#fff" stroke-width="4.5" /><path d="M47 9l2 5 5 2-5 2-2 5-2-5-5-2 5-2z" fill="#fff" /></svg>
+        <span>Crispost</span>
+      </a>
+      <span class="pill" title="All decoding, resizing and encoding happens in your browser. Nothing is uploaded.">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10V7a5 5 0 0 1 10 0v3" fill="none" stroke="currentColor" stroke-width="2" /><rect x="4.5" y="10" width="15" height="11" rx="2.5" fill="currentColor" /></svg>
+        On-device
+      </span>
     </header>
 
     <main>
-      <section class="panel" aria-labelledby="h-files">
-        <h2 id="h-files">1 · Add photos</h2>
-        <label id="drop" class="drop" tabindex="0">
-          <input id="file" type="file" multiple accept="image/jpeg,image/png,image/webp,image/avif,image/heic,image/heif,image/jxl,image/gif,image/bmp,.heic,.heif,.avif,.jxl,.zip,application/zip" />
-          <strong>Drop photos or a .zip here</strong>
-          <span>or click to choose · JPEG (incl. Ultra HDR), HEIC, JPEG XL, AVIF, PNG, WebP, GIF, BMP · up to <span id="max-images"></span> photos</span>
-        </label>
-        <ul id="rejects" class="rejects" aria-live="polite"></ul>
-        <div class="list-head">
-          <span id="count">No photos yet</span>
-          <button id="clear" type="button" class="link" disabled>Clear all</button>
-        </div>
-        <ol id="items" class="items"></ol>
+      <section class="hero">
+        <h1>Instagram-ready photos, <span class="grad">without the blur.</span></h1>
+        <p>Exact sizes for Stories, Reels and posts at the highest quality Instagram accepts — HDR and wide colour included. Your photos never leave your device.</p>
       </section>
 
-      <section class="panel" aria-labelledby="h-format">
-        <h2 id="h-format">2 · Choose format</h2>
-        <form id="settings" autocomplete="off">
-          <fieldset class="presets" id="presets">
-            <legend>Where will you post it?</legend>
+      <form id="settings" autocomplete="off">
+        <section class="card-panel" aria-labelledby="h-type">
+          <h2 id="h-type"><span class="step">1</span> What are you posting?</h2>
+          <fieldset class="types">
+            <legend class="sr">Post type</legend>
+            <label class="type">
+              <input type="radio" name="type" value="story" checked />
+              <svg viewBox="0 0 40 40" aria-hidden="true"><rect x="12" y="3" width="16" height="34" rx="3.5" /><circle cx="20" cy="8.5" r="1.6" class="fill" /><path d="M16 31h8" /></svg>
+              <b>Story</b><small>Full screen</small>
+            </label>
+            <label class="type">
+              <input type="radio" name="type" value="reel" />
+              <svg viewBox="0 0 40 40" aria-hidden="true"><rect x="12" y="3" width="16" height="34" rx="3.5" /><path d="M18 16.5v7l5.5-3.5z" class="fill" /></svg>
+              <b>Reel cover</b><small>Full screen</small>
+            </label>
+            <label class="type">
+              <input type="radio" name="type" value="post" />
+              <svg viewBox="0 0 40 40" aria-hidden="true"><rect x="8" y="7" width="24" height="27" rx="3.5" /><path d="M11 29l6-7 4 4 3-3 5 6" /></svg>
+              <b>Post</b><small>Feed photo</small>
+            </label>
+            <label class="type">
+              <input type="radio" name="type" value="carousel" />
+              <svg viewBox="0 0 40 40" aria-hidden="true"><rect x="5" y="8" width="20" height="25" rx="3.5" /><path d="M29 10.5v20M34 13v15" /></svg>
+              <b>Carousel</b><small>Swipe post</small>
+            </label>
           </fieldset>
 
-          <div class="row">
+          <div id="shape-wrap" hidden>
+            <fieldset id="presets">
+              <legend>Shape</legend>
+              <div class="shapes" id="shape-row"></div>
+            </fieldset>
+          </div>
+          <p class="summary" id="summary" aria-live="polite"></p>
+        </section>
+
+        <section class="card-panel" aria-labelledby="h-files">
+          <h2 id="h-files"><span class="step">2</span> Add photos</h2>
+          <label id="drop" class="drop" tabindex="0">
+            <input id="file" type="file" multiple accept="image/jpeg,image/png,image/webp,image/avif,image/heic,image/heif,image/jxl,image/gif,image/bmp,.heic,.heif,.avif,.jxl,.zip,application/zip" />
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><circle cx="9" cy="10" r="1.8" class="fill" /><path d="M5 18l5-5 3 3 2-2 4 4" /></svg>
+            <strong><span class="only-touch">Choose photos</span><span class="only-mouse">Drop photos here or click to choose</span></strong>
+            <span>JPEG, HEIC, JPEG XL, AVIF, PNG, WebP or a .zip · up to <span id="max-images"></span> photos</span>
+          </label>
+          <ul id="rejects" class="rejects" aria-live="polite"></ul>
+          <div class="list-head">
+            <span id="count">No photos yet</span>
+            <button id="clear" type="button" class="link" disabled>Clear all</button>
+          </div>
+          <ol id="items" class="items"></ol>
+        </section>
+
+        <details class="card-panel options">
+          <summary><span>Fit &amp; quality</span><small id="opts-summary"></small></summary>
+          <div class="opt">
+            <fieldset class="seg" id="fit-seg">
+              <legend>When the shape doesn't match</legend>
+              <label><input type="radio" name="fit" value="pad" checked /> Fit whole photo</label>
+              <label><input type="radio" name="fit" value="crop" /> Fill &amp; crop</label>
+            </fieldset>
+          </div>
+          <div class="opt" id="bg-row">
+            <fieldset class="seg">
+              <legend>Background</legend>
+              <label><input type="radio" name="bg" value="blur" /> Blurred photo</label>
+              <label><input type="radio" name="bg" value="#ffffff" checked /> White</label>
+              <label><input type="radio" name="bg" value="#000000" /> Black</label>
+              <label><input type="radio" name="bg" value="custom" /> Colour <input type="color" id="bg-color" value="#f4efe6" aria-label="Custom background colour" /></label>
+            </fieldset>
+          </div>
+          <div class="opt">
+            <fieldset class="seg">
+              <legend>Position</legend>
+              <label><input type="radio" name="anchor" value="start" /> Top / left</label>
+              <label><input type="radio" name="anchor" value="center" checked /> Centre</label>
+              <label><input type="radio" name="anchor" value="end" /> Bottom / right</label>
+            </fieldset>
+          </div>
+          <div class="opt">
+            <label class="range">Border <output id="border-out">0%</output>
+              <input type="range" id="border" min="0" max="15" step="1" value="0" />
+            </label>
+          </div>
+          <div class="opt">
             <fieldset class="seg" id="feed-res">
               <legend>Resolution</legend>
-              <label><input type="radio" name="width" value="1440" checked /> Max · 1440 px wide</label>
+              <label><input type="radio" name="width" value="1440" checked /> Max · 1440 px</label>
               <label><input type="radio" name="width" value="1080" /> Standard · 1080 px</label>
             </fieldset>
             <fieldset class="seg" id="story-res" hidden>
@@ -56,52 +126,23 @@
             </fieldset>
             <p class="note" id="width-note"></p>
           </div>
-
-          <div class="row">
-            <fieldset class="seg">
-              <legend>If the shape doesn't match</legend>
-              <label><input type="radio" name="fit" value="pad" checked /> Pad (no cropping)</label>
-              <label><input type="radio" name="fit" value="crop" /> Crop</label>
-            </fieldset>
-            <fieldset class="seg">
-              <legend>Position</legend>
-              <label><input type="radio" name="anchor" value="start" /> Top / left</label>
-              <label><input type="radio" name="anchor" value="center" checked /> Center</label>
-              <label><input type="radio" name="anchor" value="end" /> Bottom / right</label>
-            </fieldset>
+          <div class="opt checks">
+            <label class="switch"><input type="checkbox" id="hdr" checked /><span><b>Keep HDR</b><small>Brighter highlights on HDR screens (iPhone HDR, Ultra HDR, HDR AVIF/JPEG XL)</small></span></label>
+            <label class="switch"><input type="checkbox" id="wide" checked /><span><b>Keep wide colour</b><small>Display P3 for iPhone and other wide-gamut photos</small></span></label>
+            <label class="switch"><input type="checkbox" id="numbered" checked /><span><b>Number files</b><small>In the order you added them</small></span></label>
           </div>
-
-          <div class="row" id="bg-row">
-            <fieldset class="seg">
-              <legend>Padding colour</legend>
-              <label><input type="radio" name="bg" value="#ffffff" checked /> White</label>
-              <label><input type="radio" name="bg" value="#000000" /> Black</label>
-              <label><input type="radio" name="bg" value="custom" /> Custom <input type="color" id="bg-color" value="#f4efe6" aria-label="Custom padding colour" /></label>
-              <label><input type="radio" name="bg" value="blur" /> Blurred photo</label>
-            </fieldset>
-            <label class="range">Extra border <output id="border-out">0%</output>
-              <input type="range" id="border" min="0" max="15" step="1" value="0" />
-            </label>
-          </div>
-
-          <div class="row">
-            <label class="check"><input type="checkbox" id="hdr" checked /> Keep HDR <small>(Ultra HDR JPEG — brighter highlights on HDR screens, for iPhone HDR, Ultra HDR, HDR AVIF/JPEG XL/HEIF sources)</small></label>
-            <label class="check"><input type="checkbox" id="wide" checked /> Keep wide colour <small>(Display P3 for iPhone / wide-gamut photos; Instagram keeps it)</small></label>
-          </div>
-
-          <div class="row">
-            <label class="check"><input type="checkbox" id="carousel" /> Carousel: give every photo the first photo's shape <small>(Instagram crops all slides to the first one)</small></label>
-            <label class="check"><input type="checkbox" id="numbered" checked /> Number files in upload order</label>
-          </div>
-
           <details class="advanced">
-            <summary>Advanced quality settings</summary>
-            <div class="row">
+            <summary>Advanced</summary>
+            <div class="opt">
               <label class="range">JPEG quality <output id="q-out">100</output>
                 <input type="range" id="quality" min="75" max="100" step="1" value="100" />
               </label>
-              <label class="check"><input type="checkbox" id="chroma" checked /> Full colour resolution (4:4:4 chroma)</label>
-              <label class="check"><input type="checkbox" id="noup" checked /> Never upscale small photos (feed)</label>
+            </div>
+            <div class="opt checks">
+              <label class="switch"><input type="checkbox" id="chroma" checked /><span><b>Full colour resolution</b><small>4:4:4 chroma</small></span></label>
+              <label class="switch"><input type="checkbox" id="noup" checked /><span><b>Never upscale small photos</b><small>Feed posts only</small></span></label>
+            </div>
+            <div class="opt">
               <label class="select">Resampling
                 <select id="resampler">
                   <option value="lanczos3" selected>Lanczos3 — most faithful (anti-ringing)</option>
@@ -110,36 +151,51 @@
               </label>
             </div>
           </details>
-        </form>
-      </section>
+        </details>
+      </form>
 
-      <section class="panel" aria-labelledby="h-out">
+      <section class="card-panel" id="out" aria-labelledby="h-out" hidden>
         <div class="out-head">
-          <h2 id="h-out">3 · Convert &amp; download</h2>
+          <h2 id="h-out"><span class="step">3</span> Your photos</h2>
           <div class="actions">
-            <button id="process" type="button" class="primary" disabled>Convert</button>
-            <button id="download-all" type="button" disabled>Download all (.zip)</button>
-            <label class="check"><input type="checkbox" id="overlays" checked /> Show Instagram overlays</label>
+            <label class="switch mini"><input type="checkbox" id="overlays" /><span><b>Safe zones</b></span></label>
+            <button id="download-all" type="button" class="ghost" disabled>Download .zip</button>
           </div>
         </div>
-        <progress id="progress" max="1" value="0" hidden></progress>
         <div id="results" class="results" aria-live="polite"></div>
       </section>
 
-      <section class="panel tips" aria-labelledby="h-tips">
-        <h2 id="h-tips">Upload tips</h2>
+      <details class="card-panel tips">
+        <summary><span>Tips for the sharpest result</span></summary>
         <ul>
           <li>In the Instagram app turn on <em>Settings → Media quality → Upload at highest quality</em>.</li>
-          <li>Upload from the phone app or instagram.com directly — sending files through messengers or cloud "optimised" sync recompresses them first.</li>
-          <li>Carousels hold up to 20 photos and every slide takes the first slide's shape.</li>
-          <li>The profile grid shows a centred 3:4 crop of every post; Stories/Reels UI covers roughly the top 14% and bottom 35%.</li>
-          <li>Ads, boosted posts and most scheduling tools (Meta API) still require 4:5 … 1.91:1 — use 4:5 rather than 3:4 there.</li>
-          <li>HDR support depends on how you upload: reports agree that single feed posts uploaded from the phone app can show HDR on HDR screens, while Stories and uploads from the website or scheduling tools show the SDR version (which is a complete, full-quality photo on its own). Carousel slides reportedly keep HDR only when they all have the same size — carousel mode makes sure of that. Check one post on your own account before relying on it.</li>
-          <li>Transfer the files to your phone without recompression (AirDrop, USB, or a cloud app's "original" download) so the gain map and P3 profile survive.</li>
+          <li>On your phone, use <b>Save</b> and pick <em>Save Image</em> so the photo lands in your camera roll untouched. Moving files through messengers or "optimised" cloud sync recompresses them.</li>
+          <li>Stories and Reels: Instagram's buttons cover roughly the top 14% and bottom 35%. Turn on <em>Safe zones</em> to see them.</li>
+          <li>Your profile grid shows a centred 3:4 crop of every post and Reel cover.</li>
+          <li>Carousels hold up to 20 photos and every slide takes the first slide's shape — Carousel makes them all match.</li>
+          <li>Ads, boosted posts and scheduling tools still need 4:5 … 1.91:1: pick <em>Portrait</em> rather than <em>Tall</em> there.</li>
+          <li>HDR shows on HDR screens for posts uploaded from the phone app; Stories and the website show the normal version, which is a full-quality photo on its own. Check one post on your own account.</li>
         </ul>
-      </section>
+      </details>
     </main>
-    <footer>Engine: libvips (WebAssembly) · colour-managed, linear-light resampling · MozJPEG · Ultra HDR · no EXIF/GPS metadata in the output.</footer>
+
+    <footer>
+      <p>Made with libvips (WebAssembly) · colour-managed, linear-light resizing · MozJPEG · Ultra HDR · no EXIF/GPS in the output.</p>
+      <p><a href="https://github.com/rtfpessoa/crispost" rel="noopener">Open source on GitHub</a> · Not affiliated with Instagram or Meta.</p>
+    </footer>
+
+    <div class="dock" id="dock">
+      <progress id="progress" max="1" value="0" hidden></progress>
+      <div class="dock-row">
+        <button id="add-more" type="button" class="ghost icon" aria-label="Add more photos" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+        </button>
+        <button id="pick" type="button" class="primary">Choose photos</button>
+        <button id="process" type="button" class="primary" disabled hidden>Convert</button>
+        <button id="save-all" type="button" class="primary" hidden>Save all</button>
+      </div>
+    </div>
+
     <p id="fatal" class="fatal" role="alert" hidden></p>
     <script type="module" src="/src/main.ts"></script>
   </body>

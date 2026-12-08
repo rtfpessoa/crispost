@@ -137,30 +137,41 @@ let busy = false;
 // ---------------------------------------------------------------------------
 // Settings UI
 
-function buildPresetCards() {
-  const fs = $('presets');
-  PRESETS.forEach((p) => {
-    const r = p.ratio ?? 4 / 5;
-    const box = 28;
+type PostType = 'story' | 'reel' | 'post' | 'carousel';
+const POST_TYPES: readonly PostType[] = ['story', 'reel', 'post', 'carousel'];
+const FULL_SCREEN = (t: PostType) => t === 'story' || t === 'reel';
+
+/** Shape picker for posts and carousels: friendly names, the ratio only as small print. */
+function buildShapes() {
+  const fs = $('shape-row');
+  for (const p of PRESETS) {
+    if (p.fixed) continue; // Story / Reel cover are chosen by type
+    const r = p.ratio ?? 0.86;
+    const box = 30;
     const w = r >= 1 ? box : Math.round(box * r);
     const hgt = r >= 1 ? Math.round(box / r) : box;
-    const shape = h('span', { class: 'shape', 'aria-hidden': 'true' }, h('i'));
-    const i_ = shape.firstElementChild as HTMLElement;
+    const icon = h('span', { class: 'shape', 'aria-hidden': 'true' }, h('i'));
+    const i_ = icon.firstElementChild as HTMLElement;
     i_.style.width = `${w}px`;
     i_.style.height = `${hgt}px`;
-    if (p.ratio === null) i_.style.borderStyle = 'dashed';
+    if (p.ratio === null) i_.classList.add('free');
     const input = h('input', { type: 'radio', name: 'preset', value: p.id });
-    if (p.id === DEFAULT_PRESET) input.checked = true;
-    fs.append(
-      h('label', { class: 'preset' }, input, shape, h('span', { class: 'preset-body' }, h('b', { text: p.label }), h('small', { text: p.hint }))),
-    );
-  });
+    if (p.id === 'auto') input.checked = true;
+    fs.append(h('label', { class: 'preset', title: p.hint }, input, icon, h('b', { text: p.short }), h('small', { text: p.sub })));
+  }
+}
+
+function readType(): PostType {
+  const v = new FormData($<HTMLFormElement>('settings')).get('type');
+  return POST_TYPES.includes(v as PostType) ? (v as PostType) : 'story';
 }
 
 function readSettings(): ProcessSettings & { numbered: boolean; carousel: boolean } {
   const form = $<HTMLFormElement>('settings');
   const fd = new FormData(form);
-  const preset = (fd.get('preset') as PresetId) || DEFAULT_PRESET;
+  const type = readType();
+  const chosen = fd.get('preset') as PresetId | null;
+  const preset: PresetId = FULL_SCREEN(type) ? DEFAULT_PRESET : chosen && chosen !== 'story' ? chosen : 'auto';
   const bg = String(fd.get('bg') ?? '#ffffff');
   const custom = $<HTMLInputElement>('bg-color').value;
   const color = bg === 'custom' ? custom : bg === 'blur' ? '#ffffff' : bg;
@@ -179,13 +190,34 @@ function readSettings(): ProcessSettings & { numbered: boolean; carousel: boolea
     resampler: $<HTMLSelectElement>('resampler').value as Resampler,
     background: { mode: bg === 'blur' ? 'blur' : 'color', color: /^#[0-9a-f]{6}$/i.test(color) ? color : '#ffffff' },
     numbered: $<HTMLInputElement>('numbered').checked,
-    carousel: $<HTMLInputElement>('carousel').checked,
+    carousel: type === 'carousel',
   };
 }
 
+function outputSize(s: ReturnType<typeof readSettings>): string {
+  const preset = getPreset(s.preset);
+  if (preset.fixed) return s.storyWidth === 1440 ? '1440 × 2560' : '1080 × 1920';
+  if (preset.ratio === null) return `${s.width} px wide`;
+  return `${s.width} × ${Math.round(s.width / preset.ratio)}`;
+}
+
+let stale = false;
+
 function syncSettingsUI() {
   const s = readSettings();
+  const type = readType();
   const preset = getPreset(s.preset);
+  $('shape-wrap').hidden = FULL_SCREEN(type);
+  const what: Record<PostType, string> = {
+    story: 'Full-screen Story',
+    reel: 'Reel cover — full screen, shown as a 3:4 tile on your grid',
+    post: preset.ratio === null ? 'Feed post in your photo’s own shape (kept between 1.91:1 and 3:4)' : `${preset.short} feed post`,
+    carousel:
+      preset.ratio === null ? 'Carousel — every slide takes the first photo’s shape' : `Carousel — every slide ${preset.short.toLowerCase()}`,
+  };
+  $('summary').textContent = `${what[type]} · ${outputSize(s)} · max-quality JPEG`;
+  const bgName = s.background.mode === 'blur' ? 'blurred background' : ({ '#ffffff': 'white', '#000000': 'black' } as Record<string, string>)[s.background.color] ?? 'colour';
+  $('opts-summary').textContent = s.fit === 'crop' ? 'Fill & crop' : `Fit whole photo · ${bgName}`;
   $('q-out').textContent = String(s.quality);
   $('border-out').textContent = `${Math.round(s.border * 100)}%`;
   $('feed-res').hidden = !!preset.fixed;
@@ -197,9 +229,53 @@ function syncSettingsUI() {
     : s.width === 1440
       ? 'Meta documents 1440 px as the maximum width it accepts; the app may still display at 1080. Use Standard if you want pixel-exact control over the 1080 version.'
       : 'Instagram’s classic display width. Pixel-exact on most phones.';
-  $('carousel').closest('label')?.classList.toggle('dim-off', s.preset !== 'auto');
   $('bg-row').classList.toggle('dim-off', s.fit === 'crop' && s.border === 0);
-  for (const el of Array.from(document.querySelectorAll('.card'))) el.classList.add('stale');
+  if (items.some((i) => i.result || i.error)) {
+    stale = true;
+    for (const el of Array.from(document.querySelectorAll('.card'))) el.classList.add('stale');
+  }
+  renderDock();
+}
+
+// ---------------------------------------------------------------------------
+// Saving. On phones the share sheet's "Save Image" puts the untouched JPEG in the camera roll;
+// a download link would only save it to Files. Desktops get normal downloads.
+
+const touch = () => matchMedia('(pointer: coarse)').matches;
+const asFiles = (rs: Result[]) => rs.map((r) => new File([r.blob], r.name, { type: 'image/jpeg' }));
+function canShare(files: File[]): boolean {
+  try {
+    return touch() && typeof navigator.share === 'function' && !!navigator.canShare?.({ files });
+  } catch {
+    return false;
+  }
+}
+/** true if the share sheet handled it (or the user closed it); false → caller should download instead. */
+async function share(files: File[]): Promise<boolean> {
+  if (!canShare(files)) return false;
+  try {
+    await navigator.share({ files });
+    return true;
+  } catch (e) {
+    return (e as DOMException)?.name === 'AbortError';
+  }
+}
+
+function renderDock() {
+  const n = items.length;
+  const done = items.filter((i) => i.result);
+  const finished = n > 0 && !busy && !stale && items.every((i) => i.result || i.error);
+  const show = (id: string, on: boolean) => ($(id).hidden = !on);
+  show('pick', n === 0);
+  show('add-more', n > 0);
+  show('process', n > 0 && !finished);
+  show('save-all', finished && done.length > 0);
+  $<HTMLButtonElement>('add-more').disabled = busy;
+  const pb = $<HTMLButtonElement>('process');
+  pb.disabled = n === 0 || busy;
+  const prog = $<HTMLProgressElement>('progress');
+  pb.textContent = busy ? `Converting ${Math.min(prog.value + 1, n)} of ${n}…` : `Convert ${n} photo${n === 1 ? '' : 's'}`;
+  $('save-all').textContent = done.length === 1 ? 'Save photo' : `Save all ${done.length}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -287,8 +363,7 @@ function renderItems() {
   if (n > INSTAGRAM.maxCarouselItems && readSettings().carousel) countText += ` — a carousel holds at most ${INSTAGRAM.maxCarouselItems}`;
   $('count').textContent = countText;
   $<HTMLButtonElement>('clear').disabled = n === 0 || busy;
-  $<HTMLButtonElement>('process').disabled = n === 0 || busy;
-  $<HTMLButtonElement>('process').textContent = n ? `Convert ${n} photo${n === 1 ? '' : 's'}` : 'Convert';
+  renderDock();
 }
 
 // ---------------------------------------------------------------------------
@@ -300,6 +375,8 @@ async function processAll() {
   renderItems();
   const s = readSettings();
   const preset = getPreset(s.preset);
+  const slug = readType() === 'reel' ? 'reel-cover-9x16' : preset.slug;
+  stale = false;
   const namer = uniqueNamer();
   const progress = $<HTMLProgressElement>('progress');
   progress.hidden = false;
@@ -329,7 +406,7 @@ async function processAll() {
     const res = await getPool().run(req);
     if (res.type === 'done') {
       const prefix = s.numbered ? `${String(index + 1).padStart(pad, '0')}_` : '';
-      const name = namer(`${prefix}${safeBaseName(it.name)}_${preset.slug}_${res.width}x${res.height}.jpg`);
+      const name = namer(`${prefix}${safeBaseName(it.name)}_${slug}_${res.width}x${res.height}.jpg`);
       const blob = new Blob([res.jpeg], { type: 'image/jpeg' });
       it.result = {
         blob,
@@ -357,6 +434,7 @@ async function processAll() {
       const r = await runOne(it, i);
       progress.value++;
       renderResults();
+      renderDock();
       if (r) {
         forced = { forcedRatio: autoRatio(r.srcW, r.srcH) };
         break;
@@ -370,6 +448,7 @@ async function processAll() {
         await runOne(job.it, job.i, forced);
         progress.value++;
         renderResults();
+        renderDock();
       }
     }),
   );
@@ -378,6 +457,7 @@ async function processAll() {
   busy = false;
   renderItems();
   renderResults();
+  $('out').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 function overlays(fr: HTMLElement, w: number, hgt: number, isStory: boolean) {
@@ -431,7 +511,7 @@ function renderResults() {
           { class: 'card' },
           frame,
           h('span', { class: 'nm', text: r.name }),
-          h('span', { class: 'meta' }, h('span', { text: `${r.width} × ${r.height}` }), h('span', { text: `${fmtBytes(r.blob.size)} · q${r.quality}` })),
+          h('span', { class: 'meta', title: `JPEG quality ${r.quality}` }, h('span', { text: `${r.width}×${r.height}` }), h('span', { text: fmtBytes(r.blob.size) })),
           (r.hdr || r.colour === 'p3') &&
             h(
               'span',
@@ -440,7 +520,7 @@ function renderResults() {
               r.colour === 'p3' && h('span', { class: 'badge p3', text: 'Display P3', title: 'Wide colour kept' }),
             ),
           ...r.warnings.map((w) => h('p', { class: 'warn', text: w })),
-          h('a', { class: 'dl', href: r.url, download: r.name, text: 'Download' }),
+          h('span', { class: 'card-actions' }, saveButton(r), h('a', { class: 'dl', href: r.url, download: r.name, text: 'Download' })),
         );
       }
       if (it.error) {
@@ -451,7 +531,28 @@ function renderResults() {
       return h('figure', { class: 'card pending' }, frame, h('span', { class: 'nm', text: safeBaseName(it.name) }));
     });
   root.replaceChildren(...cards);
+  $('out').hidden = cards.length === 0;
   $<HTMLButtonElement>('download-all').disabled = busy || !items.some((i) => i.result);
+}
+
+function saveButton(r: Result): HTMLElement | null {
+  if (!canShare(asFiles([r]))) return null;
+  const b = h('button', { type: 'button', class: 'save', text: 'Save' });
+  b.addEventListener('click', () => void share(asFiles([r])));
+  return b;
+}
+
+async function saveAll() {
+  const done = items.filter((i) => i.result).map((i) => i.result!);
+  if (!done.length) return;
+  if (!(await share(asFiles(done)))) {
+    if (done.length === 1) {
+      const a = h('a', { href: done[0].url, download: done[0].name });
+      document.body.append(a);
+      a.click();
+      a.remove();
+    } else downloadAll();
+  }
 }
 
 function downloadAll() {
@@ -462,7 +563,7 @@ function downloadAll() {
     for (const [name, data] of pairs) files[name] = [data, { level: 0 }]; // JPEG is already compressed → store
     const zipped = zipSync(files);
     const url = URL.createObjectURL(new Blob([zipped.buffer as ArrayBuffer], { type: 'application/zip' }));
-    const a = h('a', { href: url, download: 'instagram-ready.zip' });
+    const a = h('a', { href: url, download: 'crispost.zip' });
     document.body.append(a);
     a.click();
     a.remove();
@@ -512,7 +613,8 @@ async function init() {
       'This page is not cross-origin isolated, so the image engine cannot start. Use a current browser over HTTPS or localhost, with cookies/site data allowed for this site (see README).';
     f.hidden = false;
   }
-  buildPresetCards();
+  buildShapes();
+  document.documentElement.classList.toggle('touch', touch());
   syncSettingsUI();
 
   const input = $<HTMLInputElement>('file');
@@ -550,12 +652,16 @@ async function init() {
   });
   $('settings').addEventListener('submit', (e) => e.preventDefault());
   $('process').addEventListener('click', () => void processAll());
+  $('pick').addEventListener('click', () => input.click());
+  $('add-more').addEventListener('click', () => !busy && input.click());
+  $('save-all').addEventListener('click', () => void saveAll());
   $('download-all').addEventListener('click', downloadAll);
   $('overlays').addEventListener('change', renderResults);
   $('clear').addEventListener('click', () => {
     if (busy) return;
     for (const it of items) if (it.result) URL.revokeObjectURL(it.result.url);
     items = [];
+    stale = false;
     $('rejects').replaceChildren();
     renderItems();
     renderResults();
