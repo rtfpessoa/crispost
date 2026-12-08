@@ -115,6 +115,8 @@ progress { width: 100%; margin-top: 0.75rem; accent-color: var(--accent); }
 .frame .ov { position: absolute; pointer-events: none; }
 .frame .band { left: 0; right: 0; background: rgba(0, 0, 0, 0.35); color: #fff; font-size: 0.7rem; display: flex; align-items: center; justify-content: center; }
 .frame .grid { top: 0; bottom: 0; border: 2px dashed rgba(255, 255, 255, 0.9); box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.3); }
+.frame .band.side { top: 0; bottom: 0; left: auto; right: auto; background: rgba(0, 0, 0, 0.2); }
+.frame .grid.cover { bottom: auto; box-shadow: none; border-color: rgba(255, 255, 255, 0.75); }
 .results:not(.overlays) .ov { display: none; }
 .card .meta { display: flex; justify-content: space-between; gap: 0.5rem; color: var(--muted); }
 .card .nm { font-weight: 600; overflow-wrap: anywhere; }

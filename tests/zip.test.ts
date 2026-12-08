@@ -91,3 +91,22 @@ describe('safeUnzip', () => {
     expect(r.skipped[0].reason).toMatch(/limit/);
   });
 });
+
+describe('encrypted entries', () => {
+  it('skips a password-protected (ZipCrypto) entry instead of failing the whole zip', async () => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...new Array(100).fill(7)]);
+    const z = zipSync({ 'a.png': [png, { level: 0 }], 'secret.png': [png, { level: 0 }] });
+    // Set the encrypted flag (bit 0) for 'secret.png' in both its local header and the central directory.
+    const dv = new DataView(z.buffer);
+    const td = new TextDecoder();
+    for (let i = 0; i + 46 < z.length; i++) {
+      const sig = dv.getUint32(i, true);
+      if (sig === 0x04034b50 && td.decode(z.subarray(i + 30, i + 30 + 10)) === 'secret.png') dv.setUint16(i + 6, dv.getUint16(i + 6, true) | 1, true);
+      if (sig === 0x02014b50 && td.decode(z.subarray(i + 46, i + 46 + 10)) === 'secret.png') dv.setUint16(i + 8, dv.getUint16(i + 8, true) | 1, true);
+    }
+    const res = await safeUnzip(z, budget());
+    expect(res.error).toBeUndefined();
+    expect(res.entries.map((f) => f.name)).toEqual(['a.png']);
+    expect(res.skipped.find((s) => s.name === 'secret.png')?.reason).toMatch(/password/i);
+  });
+});

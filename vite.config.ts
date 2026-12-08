@@ -69,5 +69,7 @@ export default defineConfig({
   },
   preview: { headers: SECURITY_HEADERS },
   plugins: [headersFile(), wasmVipsAssets()],
-  test: { pool: 'forks', testTimeout: 60_000 },
+  // Files run one at a time: each loads its own multi-threaded wasm-vips, and running them
+  // side by side occasionally exhausted wasm memory on small machines.
+  test: { pool: 'forks', fileParallelism: false, testTimeout: 60_000 },
 });

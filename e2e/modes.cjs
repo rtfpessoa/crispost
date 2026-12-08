@@ -25,6 +25,11 @@ async function run(page, label, setup) {
     // Story is the default preset — don't select it, so this also checks the default.
     await p.check('input[name="bg"][value="blur"]');
   });
+  await run(page, 'story-1440-crop', async (p) => {
+    // The experimental 1440×2560 Story size (its radio group only shows for the Story preset).
+    await p.check('input[name="swidth"][value="1440"]');
+    await p.check('input[name="fit"][value="crop"]');
+  });
   await run(page, 'crop-45-carousel', async (p) => {
     await p.check('input[name="preset"][value="portrait45"]');
     await p.check('input[name="fit"][value="crop"]');

@@ -32,6 +32,38 @@ function isJunk(name: string): boolean {
   return base.startsWith('.') || /^(thumbs\.db|desktop\.ini)$/i.test(base); // dotfiles, AppleDouble ._x
 }
 
+/**
+ * Names of entries flagged as encrypted (general-purpose flag bit 0) in the central directory.
+ * fflate doesn't expose the flag, and a ZipCrypto entry with method DEFLATE would otherwise fail
+ * mid-inflate and abort the whole archive. Bounds-checked; a malformed directory yields no names.
+ */
+function encryptedEntryNames(b: Uint8Array, decode: (n: Uint8Array) => string): Set<string> {
+  const out = new Set<string>();
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const stop = Math.max(0, b.length - 22 - 65535);
+  let eocd = -1;
+  for (let i = b.length - 22; i >= stop; i--) {
+    if (dv.getUint32(i, true) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) return out;
+  const count = dv.getUint16(eocd + 10, true);
+  let p = dv.getUint32(eocd + 16, true);
+  for (let n = 0; n < count && n < LIMITS.maxZipEntries; n++) {
+    if (p + 46 > b.length || dv.getUint32(p, true) !== 0x02014b50) break;
+    const flags = dv.getUint16(p + 8, true);
+    const nameLen = dv.getUint16(p + 28, true);
+    const extra = dv.getUint16(p + 30, true);
+    const comment = dv.getUint16(p + 32, true);
+    if (p + 46 + nameLen > b.length) break;
+    if (flags & 1) out.add(decode(b.subarray(p + 46, p + 46 + nameLen)));
+    p += 46 + nameLen + extra + comment;
+  }
+  return out;
+}
+
 export async function safeUnzip(zip: Uint8Array, budget: ZipBudget): Promise<ZipResult> {
   const entries: ZipEntry[] = [];
   const skipped: ZipSkip[] = [];
@@ -51,11 +83,16 @@ export async function safeUnzip(zip: Uint8Array, budget: ZipBudget): Promise<Zip
   const td = new TextDecoder('utf-8', { fatal: false });
   unzip.filenameDecoder = (b: Uint8Array) => td.decode(b).replace(/[\u0000-\u001f\u007f]/g, '');
 
+  const encrypted = encryptedEntryNames(zip, unzip.filenameDecoder);
   unzip.onfile = (file: UnzipFile) => {
     entryCount++;
     if (entryCount > LIMITS.maxZipEntries) abort(`Zip has more than ${LIMITS.maxZipEntries} entries.`);
     const name = file.name;
     if (isJunk(name)) return; // not started → data is discarded unread
+    if (encrypted.has(name)) {
+      skipped.push({ name, reason: 'Password-protected zip entry.' });
+      return;
+    }
     if (file.compression !== 0 && file.compression !== 8) {
       skipped.push({ name, reason: 'Unsupported or encrypted zip entry.' });
       return;

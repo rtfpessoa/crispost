@@ -38,7 +38,7 @@ function photo(w: number, h: number) {
 
 const run = (bytes: Uint8Array, settings: ProcessSettings) => {
   const sn = sniff(bytes);
-  return runPipeline(vips, { bytes, kind: sn.kind, nclx: sn.nclx, icc: sn.icc, settings, decodeExternal: (b, _k, o) => decodeHeic(b, o) });
+  return runPipeline(vips, { bytes, kind: sn.kind, settings, decodeExternal: (b, _k, o) => decodeHeic(b, o) });
 };
 /** Test-side decode (the pipeline re-blocks all loaders after each job). */
 const load = (b: Uint8Array) => {
@@ -295,14 +295,20 @@ describe('PQ / HLG HDR (AVIF, 10-bit HEIF) → Ultra HDR', () => {
     return ((c1 + c2 * y) / (1 + c3 * y)) ** m2;
   };
   /** 10-bit AVIF holding a 100-nit background and a 1000-nit block (as code values). */
-  const avif = (sig: (n: number) => number) => {
+  /** 16-bit HDR image (CICP-tagged by libvips) holding a 100-nit background and a 1000-nit block. */
+  const hdrImage = (sig: (n: number) => number, transfer: number, primaries = 9) => {
     const bg = vips.Image.black(400, 300).linear(1, Math.round(sig(100) * 65535));
     const block = vips.Image.black(150, 100).linear(1, Math.round(sig(1000) * 65535));
     const one = bg.insert(block, 50, 50).cast('ushort');
-    return one.bandjoin([one, one]).copy({ interpretation: 'rgb16' }).heifsaveBuffer({ compression: 'av1', bitdepth: 10, Q: 95 });
+    const im = one.bandjoin([one, one]).copy({ interpretation: 'rgb16' });
+    im.setInt('cicp-colour-primaries', primaries);
+    im.setInt('cicp-transfer-characteristics', transfer);
+    im.setInt('cicp-matrix-coefficients', 0);
+    im.setInt('cicp-full-range-flag', 1);
+    return im;
   };
-  const runNclx = (bytes: Uint8Array, transfer: number, settings = S({ preset: 'auto', noUpscale: true })) =>
-    runPipeline(vips, { bytes, kind: 'avif', nclx: { primaries: 9, transfer }, settings });
+  const avif = (sig: (n: number) => number, transfer = 16) => hdrImage(sig, transfer).heifsaveBuffer({ compression: 'av1', bitdepth: 10, Q: 95 });
+  const runNclx = (bytes: Uint8Array, _transfer: number, settings = S({ preset: 'auto', noUpscale: true })) => run(bytes, settings);
 
   it('PQ AVIF: highlights go into the gain map, diffuse areas stay in the SDR base', async () => {
     const out = await runNclx(avif(PQ), 16);
@@ -327,13 +333,42 @@ describe('PQ / HLG HDR (AVIF, 10-bit HEIF) → Ultra HDR', () => {
       const a = 0.17883277, b = 1 - 4 * a, c = 0.5 - a * Math.log(4 * a);
       return e <= 1 / 12 ? Math.sqrt(3 * e) : a * Math.log(12 * e - b) + c;
     };
-    const out = await runNclx(avif(hlg), 18);
+    const out = await runNclx(avif(hlg, 18), 18);
     expect(out.hdr).toBe(true);
-    const sdr = await runNclx(avif(hlg), 18, S({ preset: 'auto', noUpscale: true, hdr: false }));
+    const sdr = await runNclx(avif(hlg, 18), 18, S({ preset: 'auto', noUpscale: true, hdr: false }));
     expect(sdr.hdr).toBe(false);
     const im = load(sdr.jpeg);
     expect(im.getString('vips-loader')).toBe('jpegload_buffer');
     expect(im.crop(80, 70, 80, 50).avg()).toBeGreaterThan(im.crop(250, 200, 100, 80).avg() + 20);
+  });
+
+  it('own SDR base + gain map: boost matches the content, diffuse white stays bright, progressive base, P3 kept', async () => {
+    const out = await runNclx(avif(PQ), 16);
+    expect(out.colour).toBe('p3'); // BT.2020 source → Display P3 output, not clipped to sRGB
+    const im = load(out.jpeg);
+    // MozJPEG progressive base (SOF2), not libultrahdr's own baseline encoder
+    const sof = (() => { const b = out.jpeg; for (let i = 2; i + 4 < b.length; ) { if (b[i] !== 0xff) return 0; const m = b[i + 1]; if (m >= 0xc0 && m <= 0xc2) return m; i += 2 + ((b[i + 2] << 8) | b[i + 3]); } return 0; })();
+    expect(sof).toBe(0xc2);
+    const boost = im.getArrayDouble('gainmap-max-content-boost')[0];
+    expect(boost).toBeGreaterThan(4.3); // 1000 / 203 ≈ 4.9 (libultrahdr's one-pass mode always wrote 49.3)
+    expect(boost).toBeLessThan(5.2);
+    expect(im.getDouble('gainmap-hdr-capacity-max')).toBeCloseTo(boost, 3);
+    // 203-nit (reference) white must come out near white in the SDR base, not dull grey.
+    const white = hdrImage(PQ, 16);
+    const flat = white.crop(0, 0, 400, 300).linear(0, Math.round(PQ(203) * 65535)).cast('ushort').copy({ interpretation: 'rgb16' });
+    for (const [k, v] of [['cicp-colour-primaries', 9], ['cicp-transfer-characteristics', 16], ['cicp-matrix-coefficients', 0], ['cicp-full-range-flag', 1]] as const) flat.setInt(k, v);
+    const withBlock = flat.insert(white.crop(50, 50, 150, 100), 50, 50);
+    for (const [k, v] of [['cicp-colour-primaries', 9], ['cicp-transfer-characteristics', 16], ['cicp-matrix-coefficients', 0], ['cicp-full-range-flag', 1]] as const) withBlock.setInt(k, v);
+    const o2 = await run(withBlock.heifsaveBuffer({ compression: 'av1', bitdepth: 10, Q: 95 }), S({ preset: 'auto', noUpscale: true }));
+    expect(load(o2.jpeg).crop(250, 200, 100, 80).avg()).toBeGreaterThan(235);
+  });
+
+  it('integer PQ JPEG XL and 16-bit PNG with cICP are detected as HDR (from the decoder\'s CICP)', async () => {
+    const jxl = await run(hdrImage(PQ, 16).jxlsaveBuffer({ lossless: true }), S({ preset: 'auto', noUpscale: true }));
+    expect(jxl.hdr).toBe(true);
+    expect(load(jxl.jpeg).getString('vips-loader')).toBe('uhdrload_buffer');
+    const png = await run(hdrImage(PQ, 16).pngsaveBuffer(), S({ preset: 'auto', noUpscale: true }));
+    expect(png.hdr).toBe(true);
   });
 
   it('10-bit PQ BT.2020 HEIC (libheif, 16-bit decode, nclx from the file) → Ultra HDR', async () => {
@@ -346,5 +381,33 @@ describe('PQ / HLG HDR (AVIF, 10-bit HEIF) → Ultra HDR', () => {
     const sx = g.width / 320;
     expect(g.crop(Math.round(60 * sx), Math.round(60 * sx), Math.round(80 * sx), Math.round(40 * sx)).avg())
       .toBeGreaterThan(g.crop(Math.round(10 * sx), Math.round(180 * sx), Math.round(60 * sx), Math.round(40 * sx)).avg() + 40);
+  });
+});
+
+describe('colour classification', () => {
+  beforeAll(() => configureVips(vips));
+  it('camera "Adobe RGB" JPEG (EXIF R03, no ICC) is treated as Adobe RGB, kept wide', async () => {
+    const im = photo(800, 600).copy();
+    im.setString('exif-ifd2-ColorSpace', '65535');
+    im.setString('exif-ifd4-InteroperabilityIndex', 'R03');
+    const out = await run(im.jpegsaveBuffer({ Q: 95, keep: 'exif' }), S({ preset: 'auto', noUpscale: true }));
+    expect(out.colour).toBe('p3');
+    const plain = await run(photo(800, 600).jpegsaveBuffer({ Q: 95 }), S({ preset: 'auto', noUpscale: true }));
+    expect(plain.colour).toBe('srgb');
+  });
+});
+
+describe('resampling quality', () => {
+  beforeAll(() => configureVips(vips));
+  it('no black halos next to bright edges (anti-ringing in linear light)', async () => {
+    // dark grey (30) next to bright (230), downscaled 4032 → 1440: Lanczos undershoot must not reach black.
+    const w = 4032, h = 400;
+    const x = vips.Image.xyz(w, h).extractBand(0);
+    const one = x.more([w / 2]).ifthenelse(230, 30).cast('uchar');
+    const rgb = one.bandjoin([one, one]).copy({ interpretation: 'srgb' });
+    const out = await run(rgb.pngsaveBuffer(), S({ preset: 'landscape', width: 1440, fit: 'crop' }));
+    const im = load(out.jpeg);
+    expect(im.min()).toBeGreaterThanOrEqual(26); // JPEG noise only; unclamped linear Lanczos gives ~1
+    expect(im.max()).toBeLessThanOrEqual(234);
   });
 });

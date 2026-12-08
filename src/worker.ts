@@ -62,8 +62,6 @@ self.onmessage = async (ev: MessageEvent<ProcessRequest>) => {
     const r = await runPipeline(vips, {
       bytes: new Uint8Array(req.bytes),
       kind: req.kind,
-      nclx: req.nclx,
-      icc: req.icc,
       settings: req.settings,
       decodeExternal: (bytes, kind, o) => (kind === 'heic' ? decodeHeic(bytes, o) : decodeWithBrowser(bytes)),
     });

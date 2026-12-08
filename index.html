@@ -44,10 +44,15 @@
           </fieldset>
 
           <div class="row">
-            <fieldset class="seg">
+            <fieldset class="seg" id="feed-res">
               <legend>Resolution</legend>
               <label><input type="radio" name="width" value="1440" checked /> Max · 1440 px wide</label>
               <label><input type="radio" name="width" value="1080" /> Standard · 1080 px</label>
+            </fieldset>
+            <fieldset class="seg" id="story-res" hidden>
+              <legend>Resolution</legend>
+              <label><input type="radio" name="swidth" value="1080" checked /> 1080 × 1920 · recommended</label>
+              <label><input type="radio" name="swidth" value="1440" /> 1440 × 2560 · experimental</label>
             </fieldset>
             <p class="note" id="width-note"></p>
           </div>
@@ -80,7 +85,7 @@
           </div>
 
           <div class="row">
-            <label class="check"><input type="checkbox" id="hdr" checked /> Keep HDR <small>(Ultra HDR JPEG — brighter highlights on HDR phones, for Ultra HDR / HDR JPEG XL sources)</small></label>
+            <label class="check"><input type="checkbox" id="hdr" checked /> Keep HDR <small>(Ultra HDR JPEG — brighter highlights on HDR screens, for iPhone HDR, Ultra HDR, HDR AVIF/JPEG XL/HEIF sources)</small></label>
             <label class="check"><input type="checkbox" id="wide" checked /> Keep wide colour <small>(Display P3 for iPhone / wide-gamut photos; Instagram keeps it)</small></label>
           </div>
 
@@ -92,15 +97,15 @@
           <details class="advanced">
             <summary>Advanced quality settings</summary>
             <div class="row">
-              <label class="range">JPEG quality <output id="q-out">95</output>
-                <input type="range" id="quality" min="75" max="100" step="1" value="95" />
+              <label class="range">JPEG quality <output id="q-out">100</output>
+                <input type="range" id="quality" min="75" max="100" step="1" value="100" />
               </label>
               <label class="check"><input type="checkbox" id="chroma" checked /> Full colour resolution (4:4:4 chroma)</label>
               <label class="check"><input type="checkbox" id="noup" checked /> Never upscale small photos (feed)</label>
               <label class="select">Resampling
                 <select id="resampler">
-                  <option value="lanczos3" selected>Lanczos3 — most faithful</option>
-                  <option value="mks2021">Magic Kernel Sharp 2021 — crisper (what Instagram uses)</option>
+                  <option value="lanczos3" selected>Lanczos3 — most faithful (anti-ringing)</option>
+                  <option value="mks2021">Magic Kernel Sharp 2021 — slightly crisper</option>
                 </select>
               </label>
             </div>
@@ -129,7 +134,7 @@
           <li>Carousels hold up to 20 photos and every slide takes the first slide's shape.</li>
           <li>The profile grid shows a centred 3:4 crop of every post; Stories/Reels UI covers roughly the top 14% and bottom 35%.</li>
           <li>Ads, boosted posts and most scheduling tools (Meta API) still require 4:5 … 1.91:1 — use 4:5 rather than 3:4 there.</li>
-          <li>Ultra HDR shows as HDR on HDR-capable phones for single feed posts and Reels uploaded from the app; Stories, carousels, the website and scheduling tools may show only the (still full-quality) SDR version.</li>
+          <li>HDR support depends on how you upload: reports agree that single feed posts uploaded from the phone app can show HDR on HDR screens, while Stories and uploads from the website or scheduling tools show the SDR version (which is a complete, full-quality photo on its own). Carousel slides reportedly keep HDR only when they all have the same size — carousel mode makes sure of that. Check one post on your own account before relying on it.</li>
           <li>Transfer the files to your phone without recompression (AirDrop, USB, or a cloud app's "original" download) so the gain map and P3 profile survive.</li>
         </ul>
       </section>

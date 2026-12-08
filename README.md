@@ -17,8 +17,11 @@ Get photos ready for Instagram at the highest quality it accepts. Everything run
 - Carousel mode gives every slide the first slide's shape. Instagram does this anyway, so you choose the shape instead of Instagram.
 - Previews show overlays for the 3:4 profile-grid crop and the Story/Reel UI safe zones.
 
+Requires **Node.js 20.19+ or 22.12+**.
+
 ```bash
 npm ci
+npm start          # build, then serve the production build at http://localhost:4173 (opens the browser)
 npm run dev        # development (relaxed CSP so hot reload works)
 npm test           # unit tests (layout, sniffing, names, zip guards, the libvips pipeline incl. HDR/P3/JXL/HEIC)
 npm run build      # typecheck + production build → dist/ (+ dist/_headers)
@@ -38,8 +41,8 @@ Deploy `dist/` to any static host. The build writes the security headers to `dis
 | Feed, tall portrait | 3:4 | 1080×1440 / **1440×1920** | Profile grid tiles are 3:4 since Jan 2025, and the app accepts 3:4 since 2025. The Meta API and ads still stop at 4:5. |
 | Feed, portrait | 4:5 | 1080×1350 / 1440×1800 | The classic tallest ratio. Use it for ads, boosted posts and scheduling tools. |
 | Feed, square | 1:1 | 1080×1080 / 1440×1440 | |
-| Feed, landscape | 1.91:1 | 1080×565 / 1440×754 | The widest ratio allowed. It shows small in the feed and is heavily cropped on the grid. |
-| Story / Reel / Reel cover | 9:16 | 1080×1920 | Keep text clear of the top ~14% and bottom ~35% (UI overlays). |
+| Feed, landscape | 1.91:1 | 1080×566 / 1440×754 | The widest ratio allowed. 566, not 565: 1080/565 = 1.9115, just over the limit. It shows small in the feed and is heavily cropped on the grid. |
+| Story / Reel / Reel cover | 9:16 | **1080×1920** / 1440×2560 (experimental) | Keep text clear of the top ~14% and bottom ~35% (UI overlays) and ~6% at the sides. A Reel cover also shows as a centred 3:4 tile on the grid. |
 
 From Meta's official [IG User Media reference](https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media) and the [Content Publishing guide](https://developers.facebook.com/docs/instagram-platform/content-publishing/):
 
@@ -50,7 +53,9 @@ From Meta's official [IG User Media reference](https://developers.facebook.com/d
 - Colour: **sRGB**. Other colour spaces get converted.
 - Carousels: up to **20** items, all cropped to the first item's ratio.
 
-The older Help Centre text still says photos are "reduced to 1080 px wide". So 1440 is the documented maximum, but the app may still display 1080. The UI offers both and defaults to 1440.
+The older Help Centre text still says photos are "reduced to 1080 px wide". So 1440 is the documented maximum, but the app may still display 1080. For feed posts the UI offers both and defaults to 1440; a 1080-wide viewer then gets Instagram's own downscale of a sharper source.
+
+For Stories and Reels, Meta documents 1080×1920 and nothing larger. Some creators report sharper Stories from 1440×2560 uploads, so that is offered as an **experimental** option. Whether Instagram keeps the extra pixels is not documented: compare it with 1080×1920 on your own account.
 
 **Why JPEG?** Instagram re-encodes every upload. A high-quality JPEG at the exact final size gives its encoder the cleanest input. PNG, HEIC and WebP gain nothing, and some are rejected outright.
 
@@ -58,37 +63,51 @@ The older Help Centre text still says photos are "reduced to 1080 px wide". So 1
 
 **Two JPEG features Instagram *does* use:**
 - **Ultra HDR**: a normal JPEG plus a gain map. HDR phones use the gain map to brighten highlights; everything else sees the SDR image. Instagram adopted it on Android in 2024 and also shows it on iPhone.
-- **Display P3**: wide colour. Instagram has kept the P3 profile since 2017, so saturated reds and greens from a phone camera aren't flattened to sRGB.
+- **Display P3**: wide colour. Instagram's engineering team described keeping Display P3 end to end in 2017 (iOS upload and display), so saturated reds and greens from a phone camera aren't flattened to sRGB. The publishing API says it converts to sRGB, and Instagram doesn't document what other upload paths do. A P3 file still looks correct in sRGB after a proper conversion, so keeping P3 costs nothing.
 
 ### Quality pipeline
 
 Every step aims to avoid losing anything Instagram would otherwise keep (`src/pipeline.ts`):
 
-1. **Identify** the file by content (magic bytes) and read its dimensions from the header. For HEIC/AVIF this also reads the colour info (`colr` ICC or nclx).
+1. **Identify** the file by content (magic bytes) and read its dimensions from the header, so oversized images are rejected before decoding.
 2. **Decode** with **libvips** (wasm-vips): libjpeg-turbo, libultrahdr, libpng, libwebp, libheif/aom (AVIF), libjxl and giflib.
-   - HEIC/HEVC uses **libheif-js**, because the wasm-vips build has no HEVC decoder. Its pixels are then tagged with the ICC profile from the file.
+   - Colour info comes from the decoder, per image: the ICC profile, or the CICP code points (`nclx` in AVIF/HEIF, the colour encoding in JPEG XL, `cICP` in PNG). This covers integer PQ/HLG JPEG XL and PNG as well as AVIF. The CICP fields are cleared after reading, so the saver doesn't re-apply them.
+   - HEIC/HEVC uses **libheif-js** (through libheif's C API), because the wasm-vips build has no HEVC decoder. It decodes the *primary* image at full precision (16-bit for 10-bit camera HEIF, up to 50 MP), and reads that image's own ICC/nclx rather than the first `colr` box in the file.
    - BMP is decoded by the browser.
 3. **Orientation**: EXIF rotation is applied. The Ultra HDR gain map is rotated with the image.
 4. **Colour management**: the embedded ICC profile is converted with LittleCMS at 16 bits per channel, using relative colorimetric intent with black-point compensation.
-   - Wide-gamut photos (Display P3, Adobe RGB, Rec.2020) stay in **Display P3**.
-   - Everything else becomes sRGB.
+   - "Wide" is decided from the profile's actual primaries (the area of its rXYZ/gXYZ/bXYZ triangle), not its name. CICP primaries decide for files without ICC.
+   - Camera JPEGs that only say "Adobe RGB" in EXIF (InteroperabilityIndex `R03`, no ICC) are treated as Adobe RGB instead of being misread as sRGB.
+   - Wide-gamut photos (Display P3, Adobe RGB, ProPhoto, Rec.2020) become **Display P3**; everything else becomes sRGB.
    - "Keep wide colour" can be turned off to force sRGB.
-5. **Resample in linear light** (32-bit float scRGB) with **Lanczos3** by default. Magic Kernel Sharp 2021, which is what Meta uses server-side, is offered as a crisper option. Resampling gamma-encoded values darkens fine detail and edges.
+5. **Resample in linear light** (32-bit float scRGB) with **Lanczos3** by default. Resampling gamma-encoded values darkens fine detail and edges.
+   - **Anti-ringing**: linear-light Lanczos rings visibly around high-contrast edges (dark halos next to bright skies). The result is clamped to the min/max of the source pixels under each output pixel, which removes the halos and keeps the sharpness.
+   - Magic Kernel Sharp 2021 is offered as an option. (Meta's published resizer is the 2013 Magic Kernel Sharp; the 2021 version is just a slightly crisper choice here.)
    - Crop maths are in integer source pixels (`src/layout.ts`).
    - Padding (solid colour or blurred photo) is composited in linear light too.
    - Transparency is flattened onto the background colour.
 6. **HDR**:
-   - **Ultra HDR in**: the gain map is cropped, resized (Lanczos3) and padded alongside the image. Padding uses the *neutral* gain value computed from the map's own min/max boost, gamma and offsets, so padded areas don't glow.
-   - **HDR JPEG XL in**: libultrahdr computes a fresh gain map and SDR base from the linear float image.
-   - With "Keep HDR" off, HDR sources are tone-mapped by libultrahdr and saved as plain SDR JPEGs.
+   - **Ultra HDR in**: the gain map is cropped, resized and padded alongside the image. It keeps up to half the output resolution (more than the source's own map, when the source map was larger relative to the photo). Padding uses the gain value that makes the pad colour look the same in SDR and HDR, computed from the map's own min/max boost, gamma and offsets, so padded areas don't glow.
+   - **iPhone HDR HEIC in** (iPhone 12+): Apple's gain map is an auxiliary image (`urn:com:apple:photo:2020:aux:hdrgainmap`). Its headroom comes from the Apple MakerNote (tags 0x21/0x30, using Apple's published formula) or from the gain map's `HDRGainMap:HDRGainMapHeadroom` XMP.
+     - Apple's curve (`hdr = sdr · (1 + (H−1) · rec709⁻¹(g))`) is re-expressed *exactly* as an Ultra HDR recovery map (`H^r`, min boost 1, offsets 0). The iPhone's own SDR rendering stays the base image.
+     - If libheif returns the gain map turned relative to the photo, the rotation that correlates with the photo's highlights is used.
+   - **PQ / HLG / linear HDR in** (HDR AVIF from Lightroom, HDR JPEG XL, 10-bit HLG HEIF from cameras, PQ PNG): the transfer function is decoded to linear light (`src/hdr-transfer.ts`).
+     - PQ uses the ST 2084 EOTF. HLG uses the BT.2100 inverse OETF plus OOTF for a 1000-nit display. Both use 203 cd/m² as SDR white (BT.2408).
+     - Primaries are converted with exact matrices into the output space, so a BT.2020/P3 HDR photo keeps **Display P3**.
+     - The app then builds its **own SDR base and gain map**, instead of libultrahdr's one-pass tone mapper (which assumes 10,000-nit content and gives a dark base with a weak boost):
+       - Peak = the 99.9th percentile of max(R,G,B), capped at 16× SDR white.
+       - Everything below 80% of SDR white is left untouched. Above that, a smooth, hue-preserving roll-off brings the peak down to SDR white.
+       - The gain map is the exact ratio HDR/SDR, stored at half resolution, with `max boost` = peak.
+     - The base is encoded with the same progressive MozJPEG settings as every other output.
+   - With "Keep HDR" off, HDR sources get the same roll-off and are saved as plain SDR JPEGs.
    - The Ultra HDR v1.0 XMP (`hdrgm` + GContainer) is added next to libultrahdr's ISO 21496-1 metadata, as Android 15+ cameras write it. Decoders that predate ISO 21496-1 still see the HDR (`src/uhdrxmp.ts`).
-7. **Encode** with **MozJPEG** (libvips `jpegsave`):
-   - **Quality 95** by default
+7. **Encode** with **MozJPEG** (libvips `jpegsave`/`uhdrsave`):
+   - **Quality 100** by default. Instagram re-encodes everything, so the file you upload should be as close to lossless as JPEG gets. A 1440×1920 Q100 file is ~2–5 MB, well under the limit.
    - **4:4:4 chroma**, so colour edges survive Instagram's own 4:2:0 re-encode better
    - Progressive, with optimised scans and Huffman tables
    - Trellis quantisation, overshoot deringing, and the ImageMagick quant table
    - If a file would exceed 8 MB, quality drops in steps of 3 until it fits, and the card says so.
-8. **Metadata**: only the ICC profile (when P3) and the gain map are written. No EXIF, GPS, XMP, camera serials or maker notes; the image is re-encoded from pixels.
+8. **Metadata**: only the ICC profile (when P3) and the gain map are written. No EXIF, GPS, XMP, camera serials or maker notes; the image is re-encoded from pixels. (libultrahdr also writes a small sRGB ICC profile into the gain-map image itself; it describes the map and doesn't affect the photo.)
 
 Each card shows its badges (**Ultra HDR**, **Display P3**) and any warnings: upscaling, quality lowered, HDR dropped, animation reduced to the first frame.
 
@@ -121,13 +140,13 @@ Similar open-source projects reviewed: [d4mr/bother](https://github.com/d4mr/bot
 | Decompression bombs (tiny file, huge pixel count) | Width and height are read from the **file header before decoding** (JPEG SOF, PNG IHDR, GIF, WebP VP8/VP8L/VP8X, BMP, HEIF/AVIF `ispe`, JPEG XL SizeHeader). Anything over **100 MP** or wider/taller than 30,000 px is rejected. The check runs again after decoding. |
 | Zip bombs | Inflated bytes are **counted while inflating**; declared sizes are never trusted. Caps: 150 MiB per entry, 1.5 GiB per batch (shared across all zips), 100:1 compression ratio and 2000 entries. Input is fed in 16 KiB slices, so one callback can allocate at most ~16 MiB before a guard fires. Tests cover zips that lie about their sizes. |
 | Zip slip / path traversal | Nothing is written to a file system. Entry names are only displayed (via `textContent`) and turned into output names by an allow-list sanitiser (`src/names.ts`), with deduplication. |
-| Nested zips, encrypted or exotic entries | Zips inside zips are not opened. Only STORE and DEFLATE entries are accepted. Junk such as `__MACOSX`, AppleDouble files, `.DS_Store` and `Thumbs.db` is skipped. |
+| Nested zips, encrypted or exotic entries | Zips inside zips are not opened. Only STORE and DEFLATE entries are accepted. Password-protected (ZipCrypto/AES) entries are found from the central directory and skipped with a message, instead of being inflated as garbage. Junk such as `__MACOSX`, AppleDouble files, `.DS_Store` and `Thumbs.db` is skipped. |
 | XSS via file names or metadata | No `innerHTML` anywhere: all DOM is built with `textContent` and attributes. The CSP has **Trusted Types** turned on (`require-trusted-types-for 'script'`). The only policies (`insta-prep-worker`, and a `default` policy inside the engine worker for wasm-vips' thread workers) allow same-origin script URLs only. |
 | Codec exploits (memory bugs in decoders) | Decoders run in **WebAssembly inside a dedicated Web Worker**. Bugs stay in the WASM sandbox, with no file system and no network beyond the CSP. A crashed or hung worker is terminated and replaced, with a 120 s watchdog. |
 | Decoder confusion (a file reaching a parser it wasn't meant for) | libvips normally picks a loader by content, which would expose TIFF, SVG, PDF, FITS, Matlab and others. Here **every loader is blocked** (`operationBlock`) except the single loader for the sniffed type, for the duration of that job. libjxl, which libvips flags as untrusted, only runs for files that really are JPEG XL. HEIC never reaches libvips. Tests cover SVG, TIFF and JXL files claiming to be JPEG. libvips' operation cache is disabled. |
 | Privacy leaks in output | All EXIF, GPS, XMP and maker notes are dropped because the image is re-encoded from pixels. |
 | Supply chain | 3 runtime dependencies (wasm-vips, libheif-js, fflate), pinned to exact versions with a lockfile, all bundled and self-hosted. `npm audit` was clean at build time. |
-| Clickjacking, framing, cross-origin leaks | `frame-ancestors 'none'`, `X-Frame-Options: DENY`, COOP `same-origin` + COEP `require-corp` (cross-origin isolation, also needed for the engine's threads), CORP same-origin, `Referrer-Policy: no-referrer`, and a restrictive `Permissions-Policy`. |
+| Clickjacking, framing, cross-origin leaks | `frame-ancestors 'none'`, `X-Frame-Options: DENY`, COOP `same-origin` + COEP `require-corp` (cross-origin isolation, also needed for the engine's threads), CORP same-origin, `Referrer-Policy: no-referrer`, and a restrictive `Permissions-Policy`. HSTS is sent for two years, without `includeSubDomains`, so deploying the app can't affect other subdomains of your domain. |
 
 Content-Security-Policy (production):
 
@@ -143,12 +162,14 @@ require-trusted-types-for 'script'; trusted-types insta-prep-worker default; upg
 ## Testing
 
 - `npm test`: unit tests for layout, header sniffing (including JPEG XL codestream/container and HEIF colour boxes), name sanitisation, the zip guards (including a zip bomb that lies about its size) and the libvips pipeline. The pipeline tests cover:
-  - linear-light resampling (a checkerboard must average ~188, not 128)
-  - P3 kept or converted
+  - linear-light resampling (a checkerboard must average ~188, not 128), and no ringing halos at hard edges
+  - P3 kept or converted; Adobe RGB detected from EXIF `R03`; gamut decided by primaries
   - Ultra HDR crop, with the gain map scaled and padded neutrally
   - the v1.0 XMP + MPF and ISO 21496-1 metadata staying consistent
   - P3 + HDR together
-  - HDR JPEG XL → Ultra HDR
+  - iPhone gain maps → Ultra HDR, including the rotated case
+  - PQ and HLG AVIF, 10-bit PQ HEIC, integer PQ JPEG XL and PQ PNG (`cICP`)
+  - HDR JPEG XL → Ultra HDR, with a bright, progressive SDR base in P3 and the expected boost
   - HEIC with its P3 profile
   - the loader allow-list and pixel bombs
 - `e2e/`:
@@ -160,6 +181,7 @@ require-trusted-types-for 'script'; trusted-types insta-prep-worker default; upg
     - a 300 MB zip bomb
     - a zip with traversal names, HTML in a file name and a nested zip
   - `make-hdr-fixtures.mjs` adds Ultra HDR, SDR/HDR JPEG XL and Display P3 fixtures.
+  - `make-apple-hdr-heic.py` builds iPhone-style HDR HEICs (aux gain map, MakerNote or XMP headroom, rotated primary) and a 10-bit PQ BT.2020 HEIC, using libheif through ctypes.
   - `smoke.cjs` and `modes.cjs` drive the production build in Chromium under the real CSP. They check:
     - output dimensions, progressive encoding and 4:4:4 sampling
     - no EXIF, and an ICC profile only where expected
@@ -169,12 +191,14 @@ require-trusted-types-for 'script'; trusted-types insta-prep-worker default; upg
 ## Known limitations / ideas
 
 - **Video** (Reels) isn't converted. A future version could use WebCodecs for H.264 1080×1920 at 30 fps.
-- **Where Instagram shows HDR**: single feed posts and Reels on HDR-capable phones. Stories, carousels, the website and third-party schedulers may show only the SDR base. That base is still full quality.
-- **iPhone HDR HEIC** (Apple gain maps) and **PQ/HLG AVIF/HEIC** come out as SDR, with a warning. libheif-js doesn't expose auxiliary gain-map images, and the PQ/HLG → gain-map conversion isn't implemented yet.
-- HDR JPEGs written by libultrahdr's own encoder (from HDR JPEG XL) are baseline rather than progressive, at the same quality setting.
+- **Where Instagram shows HDR** depends on the upload path and isn't documented. Reports agree that single feed posts uploaded from the phone app can show HDR on HDR screens. Stories, the website and third-party schedulers show the SDR base. Carousels reportedly keep HDR only when all slides are the same size, which carousel mode guarantees. Either way the SDR base is a complete, full-quality photo.
+- **HDR made from PQ/HLG/JPEG XL**: the peak is capped at 16× SDR white (about 3,250 nits), and the brightest 0.1% of pixels above the 99.9th-percentile peak are clipped to it. The gain map is half resolution, like phone cameras write it.
+- iPhone HEIC from iOS 18+ also carries an ISO 21496-1 (`tmap`) gain map next to Apple's legacy one. The app reads the legacy one, which current iPhones still write. HEIC gain-map support is tested with synthetic files built to Apple's documented layout (`e2e/make-apple-hdr-heic.py`), not with a real iPhone photo.
 - Animated GIF/WebP: only the first frame is used.
 - TIFF and camera RAW aren't accepted, to keep the attack surface small. Export to JPEG/JXL first.
 - First use downloads the engine (~4 MB gzipped, plus 2 MB for HEIC). After that it's cached.
+- The anti-ringing clamp adds ~2 s per 48 MP photo.
+- Opening the app from a phone on your LAN (`http://192.168.x.x`) won't work: cross-origin isolation needs `localhost` or HTTPS. Deploy it, or use an HTTPS tunnel.
 - Possible additions:
   - "Split panorama into carousel" (seamless swipe)
   - A per-photo manual crop/focal point
@@ -188,3 +212,8 @@ require-trusted-types-for 'script'; trusted-types insta-prep-worker default; upg
 - [Ultra HDR Image Format v1.1](https://developer.android.com/media/platform/hdr-image-format)
 - libvips [Ultra HDR](https://www.libvips.org/API/current/uhdr.html) and [`uhdrsave`](https://www.libvips.org/API/current/method.Image.uhdrsave.html)
 - [How to share HDR photos on Instagram or Threads](https://gregbenzphotography.com/hdr-photos/how-to-share-hdr-photos-on-instagram-or-threads/) (Greg Benz)
+- Apple: [Applying Apple HDR effect to your photos](https://developer.apple.com/documentation/appkit/applying-apple-hdr-effect-to-your-photos) (gain-map headroom formula)
+- [libultrahdr](https://github.com/google/libultrahdr)
+- John Costella, [Magic Kernel Sharp](https://johncostella.com/magic/) (used by Facebook/Instagram)
+- ITU-R [BT.2100](https://www.itu.int/rec/R-REC-BT.2100) (PQ/HLG) and [BT.2408](https://www.itu.int/pub/R-REP-BT.2408) (203 cd/m² reference white)
+- Nicolas Robidoux, [resampling in linear light and halo control](https://legacy.imagemagick.org/Usage/filter/nicolas/) (ImageMagick Usage)

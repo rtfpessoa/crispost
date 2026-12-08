@@ -123,8 +123,6 @@ interface Item {
   id: number;
   name: string; // original (untrusted) name, display only
   kind: Kind;
-  nclx?: { primaries: number; transfer: number };
-  icc?: Uint8Array;
   bytes: Uint8Array;
   width: number;
   height: number;
@@ -169,6 +167,7 @@ function readSettings(): ProcessSettings & { numbered: boolean; carousel: boolea
   return {
     preset,
     width: Number(fd.get('width')) === 1080 ? 1080 : 1440,
+    storyWidth: Number(fd.get('swidth')) === 1440 ? 1440 : 1080,
     fit: (fd.get('fit') === 'crop' ? 'crop' : 'pad') as FitMode,
     anchor: (['start', 'center', 'end'].includes(String(fd.get('anchor'))) ? fd.get('anchor') : 'center') as Anchor,
     border: Number($<HTMLInputElement>('border').value) / 100,
@@ -189,10 +188,12 @@ function syncSettingsUI() {
   const preset = getPreset(s.preset);
   $('q-out').textContent = String(s.quality);
   $('border-out').textContent = `${Math.round(s.border * 100)}%`;
-  const widthSet = document.querySelector<HTMLFieldSetElement>('fieldset.seg:has(input[name="width"])');
-  if (widthSet) widthSet.disabled = !!preset.fixed;
+  $('feed-res').hidden = !!preset.fixed;
+  $('story-res').hidden = !preset.fixed;
   $('width-note').textContent = preset.fixed
-    ? 'Stories & Reels are always 1080 × 1920 (Instagram’s native full-screen size).'
+    ? s.storyWidth === 1440
+      ? 'Meta’s Stories ads guide recommends 1440 × 2560, but organic Stories/Reels are reported to be stored at 1080 × 1920 — if so, Instagram has to resize. Compare both on your own account.'
+      : 'Instagram’s native full-screen size for Stories and Reels: no resizing on Instagram’s side.'
     : s.width === 1440
       ? 'Meta documents 1440 px as the maximum width it accepts; the app may still display at 1080. Use Standard if you want pixel-exact control over the 1080 version.'
       : 'Instagram’s classic display width. Pixel-exact on most phones.';
@@ -220,7 +221,7 @@ function acceptImage(name: string, bytes: Uint8Array): void {
     return reject(name, `${sn.width}×${sn.height} exceeds the ${LIMITS.maxPixels / 1e6} MP safety limit.`);
   }
   if (sn.kind === 'gif') reject(name, 'animated GIFs: only the first frame is used.', true);
-  items.push({ id: nextId++, name, kind: sn.kind, nclx: sn.nclx, icc: sn.icc, bytes, width: sn.width, height: sn.height });
+  items.push({ id: nextId++, name, kind: sn.kind, bytes, width: sn.width, height: sn.height });
 }
 
 async function addFiles(files: File[]) {
@@ -323,8 +324,6 @@ async function processAll() {
       id: it.id,
       bytes: it.bytes.slice().buffer as ArrayBuffer,
       kind: it.kind,
-      nclx: it.nclx,
-      icc: it.icc,
       settings: { ...settings, ...extra },
     };
     const res = await getPool().run(req);
@@ -389,7 +388,19 @@ function overlays(fr: HTMLElement, w: number, hgt: number, isStory: boolean) {
     const bottom = h('div', { class: 'ov band', text: 'captions & buttons (Reels)' });
     bottom.style.bottom = '0';
     bottom.style.height = '35%';
-    fr.append(top, bottom);
+    const left = h('div', { class: 'ov band side' });
+    left.style.left = '0';
+    left.style.width = '6%';
+    const right = h('div', { class: 'ov band side' });
+    right.style.right = '0';
+    right.style.width = '6%';
+    // A Reel cover appears on the profile grid as a centred 3:4 crop.
+    const cover = h('div', { class: 'ov grid cover', title: 'Reel cover as shown on your profile grid (3:4)' });
+    cover.style.left = '0';
+    cover.style.width = '100%';
+    cover.style.top = '12.5%';
+    cover.style.height = '75%';
+    fr.append(top, bottom, left, right, cover);
     return;
   }
   // Profile grid shows a centred 3:4 crop.

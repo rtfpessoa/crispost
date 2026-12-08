@@ -23,7 +23,7 @@ describe('computeLayout', () => {
   it('auto clamps a panorama to 1.91:1 and crops it centred', () => {
     const L = computeLayout(6000, 1000, { ...base, fit: 'crop' });
     expect(L.outW).toBe(1080);
-    expect(L.outH).toBe(Math.round(1080 / 1.91));
+    expect(L.outH).toBe(566);
     const w = Math.round(1000 * (L.outW / L.outH)); // crop matches the exact output ratio
     expect(L.src.w).toBe(w);
     expect(L.src.x).toBe(Math.floor((6000 - w) / 2));
@@ -45,7 +45,7 @@ describe('computeLayout', () => {
     expect(big('portrait34')).toBe('1080x1440');
     expect(big('portrait45')).toBe('1080x1350');
     expect(big('square')).toBe('1080x1080');
-    expect(big('landscape')).toBe('1080x565');
+    expect(big('landscape')).toBe('1080x566'); // 565 would be 1.9115:1, above the 1.91 limit
     expect(big('story')).toBe('1080x1920');
     expect(big('portrait34', 1440)).toBe('1440x1920');
     expect(big('portrait45', 1440)).toBe('1440x1800');
@@ -73,6 +73,31 @@ describe('computeLayout', () => {
     const L = computeLayout(1000, 1000, { ...base, preset: 'square', border: 0.1, noUpscale: false });
     expect(L.dst).toEqual({ x: 108, y: 108, w: 864, h: 864 });
     expect(L.padded).toBe(true);
+  });
+
+  it('pixel ratio never leaves Instagram\'s 3:4 … 1.91:1, for any width or source', () => {
+    for (let w = 320; w <= 1440; w += 7) {
+      for (const [sw, sh] of [[100000, 1], [1, 100000], [1910, 1000], [3, 4]]) {
+        for (const noUpscale of [false, true]) {
+          const L = computeLayout(sw, sh, { ...base, width: w, noUpscale });
+          expect(L.outW / L.outH).toBeLessThanOrEqual(1.91);
+          expect(L.outW / L.outH).toBeGreaterThanOrEqual(0.75);
+        }
+      }
+    }
+  });
+
+  it('carousel: small photos are not shrunk, so every slide has the same size', () => {
+    const a = computeLayout(4000, 5000, { ...base, width: 1440, forcedRatio: 0.8 });
+    const b = computeLayout(640, 800, { ...base, width: 1440, forcedRatio: 0.8 });
+    expect([b.outW, b.outH]).toEqual([a.outW, a.outH]);
+    const single = computeLayout(640, 800, { ...base, width: 1440, preset: 'portrait45' });
+    expect(single.outW).toBe(640); // outside carousel mode "never upscale" still applies
+  });
+
+  it('Story at 1440 × 2560 when asked', () => {
+    const L = computeLayout(3000, 4000, { ...base, preset: 'story', storyWidth: 1440 });
+    expect([L.outW, L.outH]).toEqual([1440, 2560]);
   });
 
   it('carousel forcedRatio wins over the image ratio', () => {

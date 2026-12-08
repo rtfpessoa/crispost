@@ -23,7 +23,8 @@ import type { ProcessSettings } from './protocol';
 import type { Kind } from './sniff';
 import { addUltraHdrXmp } from './uhdrxmp';
 import { appleGainToRecovery } from './heic-gain';
-import { hdrToScRgb, isHdrTransfer } from './hdr-transfer';
+import { hdrToLinear, isHdrTransfer, isWidePrimaries, sdrAndGain, setGainMetadata } from './hdr-transfer';
+import { adobeRgbIcc, isWideProfile } from './icc';
 
 export type Vips = typeof VipsNS;
 type VImage = VipsNS.Image;
@@ -63,17 +64,16 @@ export type ExternalDecoded = {
   width: number;
   height: number;
   bits?: 8 | 16;
+  icc?: Uint8Array;
+  cicp?: { primaries: number; transfer: number };
   appleGain?: { data: Uint8Array; width: number; height: number; headroom: number };
 };
 
 export interface PipelineInput {
   bytes: Uint8Array;
   kind: Kind;
-  nclx?: { primaries: number; transfer: number };
-  /** ICC profile found in a HEIF container (applied to externally decoded HEIC pixels). */
-  icc?: Uint8Array;
   settings: ProcessSettings;
-  /** Decoders for formats this libvips build can't read: HEIC (HEVC) and BMP. Return RGBA8. */
+  /** Decoders for formats this libvips build can't read: HEIC (HEVC) and BMP. Return RGBA (8/16-bit). */
   decodeExternal?: (bytes: Uint8Array, kind: Kind, opts: { wantGain: boolean }) => Promise<ExternalDecoded>;
 }
 
@@ -118,19 +118,10 @@ function hexToLinear(hex: string, space: 'srgb' | 'p3'): number[] {
   return space === 'p3' ? linearSrgbToP3(lin) : lin;
 }
 
-/** The profile description is enough to tell sRGB apart from wide-gamut profiles. */
-function iccDescription(icc: Uint8Array): string {
-  // Printable ASCII and UTF-16 text from the profile ('desc' / 'mluc' tags).
-  let s = '';
-  for (let i = 0; i < icc.length; i++) {
-    const c = icc[i];
-    if (c >= 0x20 && c < 0x7f) s += String.fromCharCode(c);
-  }
-  return s;
-}
-
-function isSrgbProfile(icc: Uint8Array): boolean {
-  return /sRGB|IEC ?61966/i.test(iccDescription(icc));
+/** EXIF says "Adobe RGB" (InteroperabilityIndex R03 and ColorSpace = Uncalibrated). */
+function isAdobeRgbExif(img: VImage): boolean {
+  const get = (n: string) => (img.getTypeof(n) ? img.getString(n) : '');
+  return get('exif-ifd4-InteroperabilityIndex').startsWith('R03') && /^(65535|2)\b/.test(get('exif-ifd2-ColorSpace') || '65535');
 }
 
 let p3IccCache: Uint8Array | undefined;
@@ -146,7 +137,8 @@ function p3Icc(vips: Vips): Uint8Array {
 }
 
 /** Gain-map pixel value meaning "no boost" (HDR == SDR), per channel (Ultra HDR spec §gain map encoding). */
-function neutralGain(img: VImage, bands: number): number[] {
+/** Gain-map value that leaves pixels of linear luminance `y` unchanged (HDR = SDR) — used for padding. */
+function neutralGain(img: VImage, bands: number, y = 0.5): number[] {
   const arr = (name: string, def: number): number[] => {
     try {
       const v = img.getArrayDouble(name);
@@ -165,7 +157,7 @@ function neutralGain(img: VImage, bands: number): number[] {
     const k = (a: number[]) => a[Math.min(c, a.length - 1)];
     const lo = Math.log2(Math.max(1e-6, k(min)));
     const hi = Math.log2(Math.max(1e-6, k(max)));
-    const gain = Math.log2((0.5 + k(oH)) / (0.5 + k(oS))); // mid-grey: ≈0 when offsets match
+    const gain = Math.log2((y + k(oH)) / (y + k(oS))); // exactly 0 when the offsets match
     const t = hi === lo ? 0 : Math.min(1, Math.max(0, (gain - lo) / (hi - lo)));
     out.push(Math.round(255 * t ** k(gamma)));
   }
@@ -251,6 +243,38 @@ function appleGainImage(vips: Vips, img: VImage, g: NonNullable<ExternalDecoded[
   return gm;
 }
 
+/**
+ * Anti-ringing: clamp the resampled image to the local min/max of the source around each output
+ * pixel (±1 output pixel). Lanczos' negative lobes are what make it sharp, but in linear light the
+ * undershoot next to a bright edge clips to black, per channel — dark outlines and colour fringes.
+ * The clamp removes only overshoot beyond the neighbourhood's own range; detail inside it stays.
+ * The min/max envelopes are built with exact 2×2 min/max pooling, so a 48 MP photo costs ~2 s.
+ */
+function clampRinging(src: VImage, out: VImage, T: (i: VImage) => VImage): VImage {
+  const env = (which: 'min' | 'max') => {
+    let x = src;
+    let sx = out.width / src.width;
+    let sy = out.height / src.height;
+    while (1 / sx >= 4 && 1 / sy >= 4 && x.width >= 4 && x.height >= 4) {
+      const i = which === 'max' ? 1 : 0;
+      x = T(T(T(x.rank(2, 1, i)).rank(1, 2, i)).subsample(2, 2));
+      sx = out.width / x.width;
+      sy = out.height / x.height;
+    }
+    const nx = 2 * Math.ceil(1 / Math.min(1, sx)) + 3;
+    const ny = 2 * Math.ceil(1 / Math.min(1, sy)) + 3;
+    let e = T(T(x.rank(nx, 1, which === 'max' ? nx - 1 : 0)).rank(1, ny, which === 'max' ? ny - 1 : 0));
+    e = T(e.resize(sx, { vscale: sy, kernel: 'nearest' }));
+    if (e.width !== out.width || e.height !== out.height) {
+      const c = T(e.crop(0, 0, Math.min(e.width, out.width), Math.min(e.height, out.height)));
+      e = c.width === out.width && c.height === out.height ? c : T(c.embed(0, 0, out.width, out.height, { extend: 'copy' }));
+    }
+    return e;
+  };
+  if (out.width === src.width && out.height === src.height) return out;
+  return T(T(out.maxpair(env('min'))).minpair(env('max')));
+}
+
 // ---------------------------------------------------------------------------
 
 export async function runPipeline(vips: Vips, input: PipelineInput): Promise<PipelineOutput> {
@@ -266,6 +290,7 @@ export async function runPipeline(vips: Vips, input: PipelineInput): Promise<Pip
     // 1. Load (lazy: only the header is parsed here).
     let img: VImage;
     let extGain: VImage | undefined; // gain map from an external decoder (Apple HEIC)
+    let cicp: { primaries: number; transfer: number } | undefined;
     if (input.kind === 'bmp' || input.kind === 'heic') {
       if (!input.decodeExternal) throw new Error(`${input.kind.toUpperCase()} is not supported here.`);
       const d = await input.decodeExternal(input.bytes, input.kind, { wantGain: s.hdr });
@@ -282,7 +307,8 @@ export async function runPipeline(vips: Vips, input: PipelineInput): Promise<Pip
       img = T(T(mem).copy({ interpretation: interp }));
       // Opaque photos: drop the all-opaque alpha the decoders add.
       if (T(img.extractBand(3)).min() === (deep ? 65535 : 255)) img = T(T(img.extractBand(0, { n: 3 })).copy({ interpretation: interp }));
-      if (input.icc) img.setBlob('icc-profile-data', input.icc); // HEIC's own profile (e.g. iPhone Display P3)
+      if (d.icc) img.setBlob('icc-profile-data', d.icc); // the primary item's own profile (e.g. iPhone Display P3)
+      cicp = d.cicp;
       if (d.appleGain) {
         extGain = appleGainImage(vips, img, d.appleGain, T);
         if (!extGain) warnings.push('The HDR gain map did not match the photo; saved as SDR.');
@@ -290,6 +316,16 @@ export async function runPipeline(vips: Vips, input: PipelineInput): Promise<Pip
     } else {
       allowLoadersFor(vips, input.kind);
       img = T(vips.Image.newFromBuffer(input.bytes, '', { fail_on: 'error' }));
+      // CICP as the decoder reports it for the image itself (AVIF nclx, JPEG XL colour encoding, PNG cICP).
+      if (img.getTypeof('cicp-transfer-characteristics') && img.getTypeof('cicp-colour-primaries')) {
+        cicp = { primaries: img.getInt('cicp-colour-primaries'), transfer: img.getInt('cicp-transfer-characteristics') };
+      }
+      // We do the colour conversion ourselves; stale CICP tags would make libvips' savers treat the
+      // (already converted) output as PQ/HLG again.
+      if (img.getTypeof('cicp-transfer-characteristics')) {
+        img = T(img.copy());
+        for (const f of ['cicp-colour-primaries', 'cicp-transfer-characteristics', 'cicp-matrix-coefficients', 'cicp-full-range-flag']) img.remove(f);
+      }
     }
     assertPixels(img.width, img.height); // second, authoritative pixel-bomb check before any decoding
     const loaded = img; // keeps the gain-map metadata fields, which later ops don't propagate
@@ -306,11 +342,6 @@ export async function runPipeline(vips: Vips, input: PipelineInput): Promise<Pip
         warnings.push('The HDR gain map could not be read; saved as SDR.');
       }
     }
-    if (input.nclx && isHdrTransfer(input.nclx.transfer)) {
-      // PQ / HLG (HDR AVIF, 10-bit camera HEIF): decode the transfer curve to linear light; the
-      // float-HDR path below then lets libultrahdr build the SDR base + gain map.
-      img = hdrToScRgb(vips, img, input.nclx.transfer, input.nclx.primaries, T);
-    }
 
     // 2. Orientation (EXIF) — the gain map must turn with the photo.
     const orient = img.getTypeof('orientation') ? img.getInt('orientation') : 1;
@@ -321,34 +352,49 @@ export async function runPipeline(vips: Vips, input: PipelineInput): Promise<Pip
       gain = T(g.autorot());
     }
 
-    // 3. Colour management → linear-light float in the output primaries.
-    const isFloatHdr = img.interpretation === 'scrgb';
-    const icc = img.getTypeof('icc-profile-data') ? img.getBlob('icc-profile-data') : undefined;
-    const nclxWide = input.nclx ? [9, 11, 12].includes(input.nclx.primaries) : false;
-    const srcWide = icc ? !isSrgbProfile(icc) : nclxWide;
-    const colour: 'srgb' | 'p3' = !isFloatHdr && s.wideColour && srcWide ? 'p3' : 'srgb';
+    // 3. Colour management → linear-light float in the output primaries (P3 or sRGB).
+    //    HDR sources (PQ/HLG code values, or linear float) keep values above 1.0 = SDR white.
+    const isHdrSrc = (cicp !== undefined && isHdrTransfer(cicp.transfer)) || img.interpretation === 'scrgb';
+    let icc = !isHdrSrc && img.getTypeof('icc-profile-data') ? img.getBlob('icc-profile-data') : undefined;
+    if (!icc && !isHdrSrc && !cicp && isAdobeRgbExif(img)) {
+      // Camera JPEG in "Adobe RGB" mode: says so in EXIF (R03) but embeds no profile.
+      icc = adobeRgbIcc();
+      img = T(img.copy());
+      img.setBlob('icc-profile-data', icc);
+    }
+    const srcWide = isHdrSrc ? isWidePrimaries(cicp?.primaries) : icc ? isWideProfile(icc) : isWidePrimaries(cicp?.primaries);
+    const colour: 'srgb' | 'p3' = s.wideColour && srcWide ? 'p3' : 'srgb';
     const flattenHex = s.background.mode === 'color' ? s.background.color : '#ffffff';
+    const bgLin = hexToLinear(flattenHex, colour);
 
     let lin: VImage;
-    if (isFloatHdr) {
-      lin = img.hasAlpha() ? T(img.extractBand(0, { n: 3 })) : img;
+    if (isHdrSrc) {
+      const transfer = cicp && isHdrTransfer(cicp.transfer) ? cicp.transfer : 8;
+      const r = hdrToLinear(vips, img, transfer, cicp?.primaries ?? 1, colour, T);
+      lin = r.rgb;
+      if (r.alpha) {
+        // composite in linear light: rgb·a + bg·(1−a)
+        lin = T(T(T(lin.multiply(r.alpha)).add(T(r.alpha.linear(bgLin.map((v) => -v), bgLin)))).copy({ interpretation: 'scrgb' }));
+      }
     } else {
       let enc = img;
       if (icc) {
         enc = T(enc.iccTransform(colour, { embedded: true, intent: 'relative', black_point_compensation: true, depth: 16 }));
-      } else if (input.nclx && input.nclx.primaries === 12) {
-        enc = T(enc.iccTransform(colour, { input_profile: 'p3', intent: 'relative', black_point_compensation: true, depth: 16 }));
-      } else if (colour === 'p3') {
-        enc = T(enc.iccTransform('p3', { input_profile: 'srgb', depth: 16 }));
       }
       const sixteen = enc.format === 'ushort';
       enc = T(enc.colourspace(sixteen ? 'rgb16' : 'srgb')); // grey → RGB etc.
       if (enc.hasAlpha()) {
-        const bg = hexToLinear(flattenHex, colour).map((v) => (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055));
+        const bg = (icc || !cicp ? bgLin : hexToLinear(flattenHex, 'srgb')).map((v) => (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055));
         enc = T(enc.flatten({ background: bg.map((v) => v * (sixteen ? 65535 : 255)) }));
       }
       // P3 shares sRGB's transfer curve, so this linearisation is exact in either space.
       lin = T(T(enc.copy({ interpretation: sixteen ? 'rgb16' : 'srgb' })).colourspace('scrgb'));
+      if (!icc && cicp && isWidePrimaries(cicp.primaries)) {
+        // SDR with CICP primaries only (e.g. AVIF tagged P3 / BT.2020 via nclx): matrix to the output primaries.
+        lin = hdrToLinear(vips, lin, 8, cicp.primaries, colour, T).rgb;
+      } else if (!icc && colour === 'p3') {
+        lin = hdrToLinear(vips, lin, 8, 1, 'p3', T).rgb;
+      }
     }
 
     // 4. Geometry.
@@ -363,7 +409,8 @@ export async function runPipeline(vips: Vips, input: PipelineInput): Promise<Pip
     const scale = (im: VImage, w: number, h: number, kernel: string) =>
       im.width === w && im.height === h ? im : exact(T(im.resize(w / im.width, { vscale: h / im.height, kernel })), w, h);
 
-    const content = scale(crop(lin, L.src), L.dst.w, L.dst.h, s.resampler);
+    const srcRegion = crop(lin, L.src);
+    const content = clampRinging(srcRegion, scale(srcRegion, L.dst.w, L.dst.h, s.resampler), T);
     let canvas: VImage;
     if (L.dst.w === L.outW && L.dst.h === L.outH) canvas = content;
     else if (s.background.mode === 'blur') {
@@ -383,12 +430,18 @@ export async function runPipeline(vips: Vips, input: PipelineInput): Promise<Pip
     }
 
     // 5. Gain map follows the same geometry (in its own, smaller, grid).
+    const padRgb = s.background.mode === 'color' ? hexToLinear(s.background.color, colour) : undefined;
+    const padY = padRgb ? 0.2126 * padRgb[0] + 0.7152 * padRgb[1] + 0.0722 * padRgb[2] : undefined;
     let gainOut: VImage | undefined;
     if (gain) {
       const fx = gain.width / lin.width;
       const fy = gain.height / lin.height;
-      const gw = Math.max(1, Math.round(L.outW * fx));
-      const gh = Math.max(1, Math.round(L.outH * fy));
+      // Gain-map density in the output (gain px per output px): keep all the detail the source
+      // map has for the cropped region, up to half resolution (the usual Ultra HDR maximum).
+      const dx = Math.min(0.5, Math.max(fx, (fx * L.src.w) / L.dst.w));
+      const dy = Math.min(0.5, Math.max(fy, (fy * L.src.h) / L.dst.h));
+      const gw = Math.max(1, Math.round(L.outW * dx));
+      const gh = Math.max(1, Math.round(L.outH * dy));
       const gx0 = Math.min(gain.width - 1, Math.round(L.src.x * fx));
       const gy0 = Math.min(gain.height - 1, Math.round(L.src.y * fy));
       const gsrc: Rect = {
@@ -397,34 +450,39 @@ export async function runPipeline(vips: Vips, input: PipelineInput): Promise<Pip
         w: Math.max(1, Math.min(gain.width - gx0, Math.round(L.src.w * fx))),
         h: Math.max(1, Math.min(gain.height - gy0, Math.round(L.src.h * fy))),
       };
-      const gdw = Math.max(1, Math.min(gw, Math.round(L.dst.w * fx)));
-      const gdh = Math.max(1, Math.min(gh, Math.round(L.dst.h * fy)));
-      let g = scale(crop(gain, gsrc), gdw, gdh, 'lanczos3');
+      const gdw = Math.max(1, Math.min(gw, Math.round(L.dst.w * dx)));
+      const gdh = Math.max(1, Math.min(gh, Math.round(L.dst.h * dy)));
+      let g = scale(crop(gain, gsrc), gdw, gdh, 'linear'); // triangle filter: no ringing in the gain
       if (gdw !== gw || gdh !== gh) {
-        const gx = Math.min(gw - gdw, Math.round(L.dst.x * fx));
-        const gy = Math.min(gh - gdh, Math.round(L.dst.y * fy));
-        g = T(g.embed(gx, gy, gw, gh, { extend: 'background', background: neutralGain(loaded, g.bands) }));
+        const gx = Math.min(gw - gdw, Math.round(L.dst.x * dx));
+        const gy = Math.min(gh - gdh, Math.round(L.dst.y * dy));
+        g = T(g.embed(gx, gy, gw, gh, { extend: 'background', background: neutralGain(loaded, g.bands, padY) }));
       }
       gainOut = T(g.cast('uchar'));
     }
 
-    // 6. Back to 8-bit, tag colour, attach the gain map.
-    const hdrOut = s.hdr && (!!gainOut || isFloatHdr);
-    let final: VImage;
-    if (isFloatHdr && hdrOut) final = canvas; // uhdrsave computes base + gain map from scRGB
-    else if (isFloatHdr) {
-      // HDR source, SDR wanted: let libultrahdr tone-map, then keep only its SDR base rendition.
-      const tmp = canvas.uhdrsaveBuffer({ Q: 100, subsample_mode: 'off' });
-      allowLoadersFor(vips, 'jpeg'); // our own output, not user input
-      final = T(T(vips.Image.newFromBuffer(tmp, '', { fail_on: 'error' })).copy());
-      warnings.push('HDR source tone-mapped to SDR.');
-    } else {
-      final = T(T(canvas.colourspace('srgb')).copy());
-      if (colour === 'p3') final.setBlob('icc-profile-data', p3Icc(vips));
-      if (gainOut) {
-        copyGainmapMetadata(loaded, final);
-        final.setImage('gainmap', gainOut);
+    // 6. HDR sources: our own SDR base + gain map. Others: the canvas is the SDR image.
+    let base = canvas;
+    let ownGain: { maxBoost: number } | undefined;
+    if (isHdrSrc) {
+      const r = sdrAndGain(canvas, T);
+      base = r.sdr;
+      if (r.gain && s.hdr) {
+        gainOut = r.gain;
+        ownGain = { maxBoost: r.maxBoost };
+      } else if (r.gain) {
+        warnings.push('HDR source tone-mapped to SDR.');
       }
+    }
+
+    // Back to 8-bit, tag colour, attach the gain map.
+    const hdrOut = s.hdr && !!gainOut;
+    const final = T(T(base.colourspace('srgb')).copy());
+    if (colour === 'p3') final.setBlob('icc-profile-data', p3Icc(vips));
+    if (gainOut) {
+      if (ownGain) setGainMetadata(final, ownGain.maxBoost, Math.max(1, Math.round(final.width / gainOut.width)));
+      else copyGainmapMetadata(loaded, final);
+      final.setImage('gainmap', gainOut);
     }
 
     // 7. Encode (MozJPEG). Only the ICC profile (P3) and the gain map survive — no EXIF/GPS.

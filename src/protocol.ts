@@ -21,8 +21,6 @@ export interface ProcessRequest {
   id: number;
   bytes: ArrayBuffer;
   kind: Kind;
-  nclx?: { primaries: number; transfer: number };
-  icc?: Uint8Array;
   settings: ProcessSettings;
 }
 

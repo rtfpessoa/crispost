@@ -15,8 +15,10 @@ export interface LayoutSettings {
   border: number;
   /** Never enlarge a photo beyond its native resolution (feed presets only). */
   noUpscale: boolean;
-  /** Carousel: force every image to this ratio (width / height). */
+  /** Carousel: force every image to this ratio (width / height). All slides then get the same size. */
   forcedRatio?: number;
+  /** Story/Reel output width: 1080 (1080×1920, default) or 1440 (1440×2560). */
+  storyWidth?: number;
 }
 
 export interface Rect { x: number; y: number; w: number; h: number }
@@ -30,6 +32,17 @@ export interface Layout {
   dst: Rect;
   cropped: boolean;
   padded: boolean;
+}
+
+/**
+ * Output height for a width and ratio, rounded so the *pixel* ratio stays within what Instagram
+ * accepts (1080 / 1.91 = 565.4 → 566, not 565, which would be 1.9115 : 1).
+ */
+export function heightFor(w: number, ratio: number): number {
+  let h = Math.max(1, Math.round(w / ratio));
+  if (w / h > INSTAGRAM.maxFeedRatio) h = Math.ceil(w / INSTAGRAM.maxFeedRatio);
+  if (w / h < INSTAGRAM.minFeedRatio) h = Math.floor(w / INSTAGRAM.minFeedRatio);
+  return h;
 }
 
 export function clampFeedRatio(r: number): number {
@@ -58,14 +71,15 @@ export function computeLayout(srcW: number, srcH: number, s: LayoutSettings): La
   let outH: number;
   let ratio: number;
   if (preset.fixed) {
-    outW = preset.fixed.width;
-    outH = preset.fixed.height;
+    const k = preset.id === 'story' && s.storyWidth === 1440 ? 1440 / preset.fixed.width : 1;
+    outW = Math.round(preset.fixed.width * k);
+    outH = Math.round(preset.fixed.height * k);
     ratio = outW / outH;
   } else {
     ratio = s.forcedRatio ?? preset.ratio ?? clampFeedRatio(srcW / srcH);
     ratio = clampFeedRatio(ratio);
     outW = Math.round(Math.min(INSTAGRAM.maxWidth, Math.max(INSTAGRAM.minWidth, s.width)));
-    outH = Math.round(outW / ratio);
+    outH = heightFor(outW, ratio);
   }
 
   // 2. Inner area (inside the optional border).
@@ -103,10 +117,12 @@ export function computeLayout(srcW: number, srcH: number, s: LayoutSettings): La
 
   // 3. Don't invent pixels: shrink the whole canvas if the content would be enlarged (feed only).
   const upscale = dst.w / src.w;
-  if (!preset.fixed && s.noUpscale && upscale > 1) {
+  // Not in carousel mode: every slide must have the same pixel size there (Instagram rescales the
+  // odd ones out, and only same-size slides keep HDR).
+  if (!preset.fixed && s.noUpscale && upscale > 1 && s.forcedRatio === undefined) {
     const f = Math.max(1 / upscale, INSTAGRAM.minWidth / outW);
     const nW = Math.round(outW * f);
-    const nH = Math.round(nW / (outW / outH));
+    const nH = heightFor(nW, outW / outH);
     const fx = nW / outW;
     const fy = nH / outH;
     dst = {

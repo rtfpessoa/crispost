@@ -20,6 +20,9 @@ export type HeicDecoded = {
   width: number;
   height: number;
   bits: 8 | 16;
+  /** colour info of the primary item: ICC ('prof'/'rICC') and/or CICP ('nclx') */
+  icc?: Uint8Array;
+  cicp?: { primaries: number; transfer: number };
   /** Apple HDR gain map: 8-bit, single channel, Rec.709-encoded, usually 1/4 resolution. */
   appleGain?: { data: Uint8Array; width: number; height: number; headroom: number };
 };
@@ -122,6 +125,35 @@ function auxType(a: Api, handle: number): string {
   return s;
 }
 
+/** The primary item's own colour info ('colr' boxes associated with *this* item, not the first in the file). */
+function colourInfo(a: Api, handle: number): { icc?: Uint8Array; cicp?: { primaries: number; transfer: number } } {
+  const out: { icc?: Uint8Array; cicp?: { primaries: number; transfer: number } } = {};
+  try {
+    const size = a.fn('heif_image_handle_get_raw_color_profile_size')(handle);
+    if (size >= 128 && size <= 4 << 20) {
+      const buf = a.alloc(size);
+      a.call('heif_image_handle_get_raw_color_profile', handle, buf);
+      out.icc = a.heap().slice(buf, buf + size);
+    }
+  } catch {
+    /* no ICC */
+  }
+  try {
+    const pp = a.alloc(4);
+    a.call('heif_image_handle_get_nclx_color_profile', handle, pp);
+    const p = a.u32(pp);
+    if (p) {
+      const dv = new DataView(a.heap().buffer);
+      // struct heif_color_profile_nclx: uint8 version; enum primaries @4; enum transfer @8; …
+      out.cicp = { primaries: dv.getInt32(p + 4, true), transfer: dv.getInt32(p + 8, true) };
+      a.fn('heif_nclx_color_profile_free')(p);
+    }
+  } catch {
+    /* no nclx */
+  }
+  return out;
+}
+
 /** All metadata blocks of a handle: [type, content-type, bytes]. */
 function metadata(a: Api, handle: number): { type: string; contentType: string; data: Uint8Array }[] {
   const n = a.fn('heif_image_handle_get_number_of_metadata_blocks')(handle, 0);
@@ -167,7 +199,8 @@ export async function decodeHeic(bytes: Uint8Array, opts: { wantGain?: boolean }
       throw new Error(`HEIC is ${width}×${height}; the limit is ${LIMITS.maxPixels / 1e6} megapixels.`);
     }
     const lumaBits = a.fn('heif_image_handle_get_luma_bits_per_pixel')(primary);
-    const deep = lumaBits > 8;
+    // 16-bit for >8-bit files, except very large ones (≈8 bytes/px in JS + the WASM heap).
+    const deep = lumaBits > 8 && width * height <= 50e6;
     const px = decodeHandle(a, primary, RGB, deep ? RRGGBBAA_LE : RGBA8, CH_INTERLEAVED, deep ? 8 : 4);
     let data: Uint8Array | Uint16Array = px.bytes;
     if (deep) {
@@ -177,7 +210,7 @@ export async function decodeHeic(bytes: Uint8Array, opts: { wantGain?: boolean }
       if (px.bits < 16) for (let i = 0; i < d16.length; i++) d16[i] = Math.round((d16[i] * 65535) / max);
       data = d16;
     }
-    const result: HeicDecoded = { data, width: px.w, height: px.h, bits: deep ? 16 : 8 };
+    const result: HeicDecoded = { data, width: px.w, height: px.h, bits: deep ? 16 : 8, ...colourInfo(a, primary) };
 
     if (opts.wantGain) {
       try {
@@ -193,7 +226,8 @@ export async function decodeHeic(bytes: Uint8Array, opts: { wantGain?: boolean }
             if (auxType(a, aux) !== APPLE_GAINMAP_URN) continue;
             const gw = a.fn('heif_image_handle_get_width')(aux);
             const gh = a.fn('heif_image_handle_get_height')(aux);
-            if (!(gw > 0 && gh > 0) || gw > width + height || gh > width + height) continue;
+            const big = Math.max(width, height);
+            if (!(gw > 0 && gh > 0) || gw > big || gh > big) continue;
             let headroom: number | undefined;
             for (const m of metadata(a, primary)) {
               if (m.type === 'Exif') {
