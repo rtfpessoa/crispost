@@ -47,7 +47,9 @@ const names = (p) => p.$$eval('.card .nm', (els) => els.map((e) => e.textContent
 
   // Posting help (iPhone): batch save + multi-select steps.
   const help = await page.$eval('#post-help', (e) => (e.hidden ? '' : e.innerText));
-  check(/Post your 3 Stories/.test(help) && /Save 3 Images/.test(help) && /Separate/.test(help), 'iPhone posting steps shown');
+  check(/Post your 3 Stories/.test(help) && /Share all/.test(help) && /Save 3 Images/.test(help) && /Separate/.test(help), 'iPhone posting steps shown');
+  const dockI = await page.$eval('#save-all', (b) => b.textContent);
+  check(/^(Share|Download) all 3$/.test(dockI), `dock button: ${dockI}`);
   check(await page.$eval('#share-step', (b) => b.hidden), 'step-by-step share hidden on iPhone');
 
   // Preview player.
@@ -104,6 +106,8 @@ const names = (p) => p.$$eval('.card .nm', (els) => els.map((e) => e.textContent
   await ap.waitForFunction(() => document.querySelector('#count').textContent.startsWith('2'));
   await ap.$eval('#process', (b) => b.click());
   await ap.waitForFunction(() => document.querySelector('#progress').hidden && document.querySelectorAll('.card a.dl').length === 2, null, { timeout: 120000 });
+  const dock = await ap.$eval('#save-all', (b) => b.textContent);
+  check(dock === 'Share all 2', `dock button where sharing works: ${dock}`);
   const t1 = await ap.$eval('#share-step', (b) => (b.hidden ? 'hidden' : b.textContent));
   await ap.click('#share-step');
   const t2 = await ap.$eval('#share-step', (b) => b.textContent);

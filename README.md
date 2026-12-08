@@ -18,7 +18,7 @@ Get photos ready for Instagram at the highest quality it accepts. Everything run
 - Choose by **what you're posting**, not by measurements:
   - **Story** (the default) and **Reel cover**: full screen 9:16
   - **Post** and **Carousel**, with a shape picker: Original (the photo's own ratio, kept within what Instagram accepts), Tall 3:4, Portrait 4:5, Square, Wide 1.91:1
-- Built for phones: a sticky action button, big touch targets, and **Save** through the share sheet (*Save Image* puts the untouched JPEG in your camera roll).
+- Built for phones: a sticky action button, big touch targets, and **Share all** / **Share**, which open the share sheet: pick Instagram, or *Save Image* to put the untouched JPEG in your camera roll. On computers they download instead.
 - Fit modes:
   - **Pad**: no cropping. The padding is a blurred copy of the photo by default, or white, black or a custom colour.
   - **Crop**: you choose the anchor (top/left, centre, bottom/right).
@@ -28,7 +28,7 @@ Get photos ready for Instagram at the highest quality it accepts. Everything run
 - **Stories in sequence**:
   - Put photos in order with ↑ ↓. File names (`01_…`, `02_…`) follow the order, and reordering doesn't re-convert.
   - **Preview** plays them full screen the way Instagram does: progress bars, 5 s each, tap to skip, hold to pause, with Instagram's top and bottom bars drawn in.
-  - **Post your Stories** gives the exact taps for your phone. On iPhone: save them all, then multi-select them in order in Instagram's Story picker, 10 at a time, and choose *Separate*. On Android: **Share story 1 of N** sends them one by one to Instagram → Stories.
+  - **Post your Stories** gives the exact taps for your phone. On iPhone: **Share all** → *Save Images*, then multi-select them in order in Instagram's Story picker, 10 at a time, and choose *Separate*. On Android: **Share story 1 of N** sends them one by one to Instagram → Stories.
 - **Drafts**: *Save draft* keeps the originals, the finished photos, their order and your settings in this browser (IndexedDB) to post later. Nothing is uploaded; drafts stay until you delete them, or until the browser clears unused site data (Safari: after about 7 days).
 
 Requires **Node.js 20.19+ or 22.12+**.

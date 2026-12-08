@@ -292,7 +292,10 @@ function renderDock() {
   pb.disabled = n === 0 || busy;
   const prog = $<HTMLProgressElement>('progress');
   pb.textContent = busy ? `Converting ${Math.min(prog.value + 1, n)} of ${n}…` : `Convert ${n} photo${n === 1 ? '' : 's'}`;
-  $('save-all').textContent = done.length === 1 ? 'Save photo' : `Save all ${done.length}`;
+  // Phones: one tap opens the share sheet (Instagram, Save Image…). Elsewhere it downloads.
+  const sharing = done.length > 0 && canShare(asFiles(done.map((i) => i.result!)));
+  const verb = sharing ? 'Share' : 'Download';
+  $('save-all').textContent = done.length === 1 ? `${verb} photo` : `${verb} all ${done.length}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -827,7 +830,7 @@ async function openDraft(id: string) {
 
 function saveButton(r: Result): HTMLElement | null {
   if (!canShare(asFiles([r]))) return null;
-  const b = h('button', { type: 'button', class: 'save', text: 'Save' });
+  const b = h('button', { type: 'button', class: 'save', text: 'Share' });
   b.addEventListener('click', () => void share(asFiles([r])));
   return b;
 }

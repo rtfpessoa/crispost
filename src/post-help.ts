@@ -51,8 +51,8 @@ export function steps(type: PostType, n: number, p: Platform): string[] {
   if (type === 'story') {
     const multi = [
       p === 'ios'
-        ? `Tap **Save all**, then **Save ${n === 1 ? 'Image' : `${n} Images`}**. They go to your camera roll.`
-        : `Or tap **Save all** to put ${all} in your gallery.`,
+        ? `Tap **Share all** and choose **Save ${n === 1 ? 'Image' : `${n} Images`}**. They go to your camera roll.`
+        : `Or tap **Share all** and save ${all} to your gallery.`,
       `In Instagram, tap **+** → **Story**, then the **select multiple** icon and tap your Stories${order}.${more}`,
       n > 1 ? 'Tap **Next**, choose **Separate** (not Layout) so each photo is its own Story, then **Share**.' : 'Don’t zoom or crop, then **Share**.',
     ];
@@ -66,20 +66,20 @@ export function steps(type: PostType, n: number, p: Platform): string[] {
 
   if (type === 'carousel')
     return [
-      `Tap **Save all** and pick **Instagram → Feed** (or save ${all} first and pick them in Instagram${order}).`,
+      `Tap **Share all** and pick **Instagram → Feed** (or save ${all} first and pick them in Instagram${order}).`,
       'Keep the original ratio: don’t tap the crop/expand button. Skip filters and edits.',
       'HDR shows in feed posts and carousels on HDR screens.',
     ];
 
   if (type === 'reel')
     return [
-      'Tap **Save** to put the cover in your camera roll.',
+      'Tap **Share** and choose **Save Image** to put the cover in your camera roll.',
       'When posting the Reel, tap **Edit cover** → **Add from camera roll** and pick it.',
       'Your grid shows the middle 3:4 of the cover: turn on **Safe zones** to see it.',
     ];
 
   return [
-    `Tap **Save** under ${n === 1 ? 'the photo' : 'each photo'} and pick **Instagram → Feed**, or save it and post from Instagram.`,
+    `Tap **Share** under ${n === 1 ? 'the photo' : 'each photo'} and pick **Instagram → Feed**, or save it and post from Instagram.`,
     'Keep the original ratio: don’t tap the crop/expand button. Skip filters and edits.',
     'HDR shows in feed posts on HDR screens.',
   ];
