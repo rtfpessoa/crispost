@@ -13,7 +13,7 @@ Get photos ready for Instagram at the highest quality it accepts. Everything run
   - **Post** and **Carousel**, with a shape picker: Original (the photo's own ratio, kept within what Instagram accepts), Tall 3:4, Portrait 4:5, Square, Wide 1.91:1
 - Built for phones: a sticky action button, big touch targets, and **Save** through the share sheet (*Save Image* puts the untouched JPEG in your camera roll).
 - Fit modes:
-  - **Pad**: no cropping. The padding can be white, black, a custom colour or a blurred copy of the photo.
+  - **Pad**: no cropping. The padding is a blurred copy of the photo by default, or white, black or a custom colour.
   - **Crop**: you choose the anchor (top/left, centre, bottom/right).
   - Either mode can add an optional uniform border.
 - Carousel gives every slide the first slide's shape and size. Instagram crops to the first slide anyway, so you choose the shape instead of Instagram.
@@ -52,7 +52,7 @@ Without isolation the app shows an error banner instead of processing.
 | Feed, portrait | 4:5 | 1080×1350 / 1440×1800 | The classic tallest ratio. Use it for ads, boosted posts and scheduling tools. |
 | Feed, square | 1:1 | 1080×1080 / 1440×1440 | |
 | Feed, landscape | 1.91:1 | 1080×566 / 1440×754 | The widest ratio allowed. 566, not 565: 1080/565 = 1.9115, just over the limit. It shows small in the feed and is heavily cropped on the grid. |
-| Story / Reel / Reel cover | 9:16 | **1080×1920** / 1440×2560 (experimental) | Keep text clear of the top ~14% and bottom ~35% (UI overlays) and ~6% at the sides. A Reel cover also shows as a centred 3:4 tile on the grid. |
+| Story / Reel / Reel cover | 9:16 | **1440×2560** / 1080×1920 | Keep text clear of the top ~14% and bottom ~35% (UI overlays) and ~6% at the sides. A Reel cover also shows as a centred 3:4 tile on the grid. |
 
 From Meta's official [IG User Media reference](https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media) and the [Content Publishing guide](https://developers.facebook.com/docs/instagram-platform/content-publishing/):
 
@@ -65,7 +65,7 @@ From Meta's official [IG User Media reference](https://developers.facebook.com/d
 
 The older Help Centre text still says photos are "reduced to 1080 px wide". So 1440 is the documented maximum, but the app may still display 1080. For feed posts the UI offers both and defaults to 1440; a 1080-wide viewer then gets Instagram's own downscale of a sharper source.
 
-For Stories and Reels, Meta documents 1080×1920 and nothing larger. Some creators report sharper Stories from 1440×2560 uploads, so that is offered as an **experimental** option. Whether Instagram keeps the extra pixels is not documented: compare it with 1080×1920 on your own account.
+For Stories and Reels, Meta documents 1080×1920 for organic posts and recommends 1440×2560 for Story ads. Some creators report sharper Stories from 1440×2560 uploads, so Crispost **defaults to 1440×2560** (the most detail Instagram is given), with 1080×1920 as the *Standard* option. Whether Instagram keeps the extra pixels for regular Stories isn't documented: if it scales them to 1080×1920, the result is still a high-quality downscale. Photos smaller than the target are enlarged, and the card says so.
 
 **Why JPEG?** Instagram re-encodes every upload. A high-quality JPEG at the exact final size gives its encoder the cleanest input. PNG, HEIC and WebP gain nothing, and some are rejected outright.
 

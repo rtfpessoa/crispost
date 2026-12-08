@@ -224,8 +224,8 @@ function syncSettingsUI() {
   $('story-res').hidden = !preset.fixed;
   $('width-note').textContent = preset.fixed
     ? s.storyWidth === 1440
-      ? 'Meta’s Stories ads guide recommends 1440 × 2560, but organic Stories/Reels are reported to be stored at 1080 × 1920 — if so, Instagram has to resize. Compare both on your own account.'
-      : 'Instagram’s native full-screen size for Stories and Reels: no resizing on Instagram’s side.'
+      ? 'The most detail Instagram is given. Meta recommends 1440 × 2560 for Story ads; for regular Stories it isn’t documented whether the extra pixels are kept or scaled to 1080 × 1920. Photos smaller than this are enlarged.'
+      : 'Instagram’s documented full-screen size: shown without resizing on most phones.'
     : s.width === 1440
       ? 'Meta documents 1440 px as the maximum width it accepts; the app may still display at 1080. Use Standard if you want pixel-exact control over the 1080 version.'
       : 'Instagram’s classic display width. Pixel-exact on most phones.';

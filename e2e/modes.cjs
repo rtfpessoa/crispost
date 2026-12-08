@@ -24,13 +24,11 @@ async function run(page, label, setup) {
   const problems = [];
   page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') problems.push(`${m.type()}: ${m.text()}`); });
   page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
-  await run(page, 'story-blur', async (p) => {
-    // Story is the default preset — don't select it, so this also checks the default.
-    await p.$eval('input[name="bg"][value="blur"]', (el) => el.checked || el.click());
+  await run(page, 'defaults', async () => {
+    // Nothing selected: checks the defaults (Story, 1440×2560, fit whole photo on a blurred background).
   });
-  await run(page, 'story-1440-crop', async (p) => {
-    // The experimental 1440×2560 Story size (its radio group only shows for the Story preset).
-    await p.$eval('input[name="swidth"][value="1440"]', (el) => el.checked || el.click());
+  await run(page, 'story-1080-crop', async (p) => {
+    await p.$eval('input[name="swidth"][value="1080"]', (el) => el.checked || el.click());
     await p.$eval('input[name="fit"][value="crop"]', (el) => el.checked || el.click());
   });
   await run(page, 'crop-45-carousel', async (p) => {
