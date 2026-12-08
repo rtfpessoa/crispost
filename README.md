@@ -1,6 +1,6 @@
 # Crispost
 
-**Live:** https://rtfpessoa.github.io/crispost/
+**Live:** https://crispost.rtfpessoa.xyz/
 
 Get photos ready for Instagram at the highest quality it accepts. Everything runs **in the browser**: photos are never uploaded, and there is no server to attack.
 
@@ -34,7 +34,8 @@ npm run preview    # serve dist/ with the real production security headers
 
 The image engine (libvips in WebAssembly) uses threads, so it needs `SharedArrayBuffer`, which browsers only enable on **cross-origin-isolated** pages (COOP + COEP headers), served over HTTPS or from `localhost`.
 
-- **GitHub Pages** (this repo): `.github/workflows/pages.yml` tests, builds with `BASE_PATH=/<repo>/` and deploys on every push to `main`. One-time setup: *Settings → Pages → Source: GitHub Actions*.
+- **GitHub Pages** (this repo): `.github/workflows/pages.yml` tests, builds and deploys on every push to `main`. One-time setup: *Settings → Pages → Source: GitHub Actions*. The base path comes from the Pages configuration: `/` with a custom domain, `/<repo>/` on `<owner>.github.io`.
+  - Own subdomain (recommended, and required when your user site has a custom domain that isn't served by GitHub): add a DNS `CNAME` record `crispost` → `<owner>.github.io` (on Cloudflare: *DNS only*, grey cloud), enter `crispost.<your-domain>` under *Settings → Pages → Custom domain*, then tick *Enforce HTTPS* once the certificate is issued. The app then gets its own origin, separate from your other pages.
   GitHub Pages can't send custom headers, so the build also ships `sw.js`, a small service worker that adds **all** the security headers (COOP/COEP, CSP, frame and referrer policies) to every same-origin response. On a first visit the page registers it and reloads once; after that it is isolated straight away. The CSP is also in a `<meta>` tag, so even that first load is locked down. The worker never sees your photos: they're read from disk by the page, never fetched.
 - **Netlify / Cloudflare Pages**: deploy `dist/`. The build writes the headers to `dist/_headers`, so the service worker is never needed.
 - **Anything else**: send the headers from `security-headers.ts`, or rely on `sw.js` as on GitHub Pages.

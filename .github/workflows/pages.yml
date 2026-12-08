@@ -28,10 +28,13 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      # base_path is "" with a custom domain (crispost.example.com) and "/<repo>" without one
+      # (<owner>.github.io/<repo>), so the build is right either way.
+      - id: pages
+        uses: actions/configure-pages@v5
       - run: npm run build
         env:
-          BASE_PATH: /${{ github.event.repository.name }}/
-      - uses: actions/configure-pages@v5
+          BASE_PATH: ${{ steps.pages.outputs.base_path }}/
       - uses: actions/upload-pages-artifact@v4
         with:
           path: dist
