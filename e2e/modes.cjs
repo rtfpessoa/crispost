@@ -22,7 +22,7 @@ async function run(page, label, setup) {
   page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') problems.push(`${m.type()}: ${m.text()}`); });
   page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
   await run(page, 'story-blur', async (p) => {
-    await p.check('input[name="preset"][value="story"]');
+    // Story is the default preset — don't select it, so this also checks the default.
     await p.check('input[name="bg"][value="blur"]');
   });
   await run(page, 'crop-45-carousel', async (p) => {
@@ -31,6 +31,7 @@ async function run(page, label, setup) {
     await p.check('input[name="width"][value="1080"]');
   });
   await run(page, 'auto-carousel-border', async (p) => {
+    await p.check('input[name="preset"][value="auto"]');
     await p.check('#carousel');
     await p.fill('#border', '6');
     await p.dispatchEvent('#border', 'input');

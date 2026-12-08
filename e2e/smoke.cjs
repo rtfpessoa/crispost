@@ -10,6 +10,7 @@ const FX = process.argv[2];
   await page.goto('http://localhost:4173/');
   await page.waitForSelector('.preset');
   const files = ['phone_rotated.jpg','tall_screenshot.png','panorama.webp','logo_transparent.png','small.jpg','iphone.heic','photo.avif','evil.jpg','pixel_bomb.png','batch.zip','bomb.zip'].map(f => `${FX}/${f}`);
+  await page.check('input[name="preset"][value="auto"]');
   await page.setInputFiles('#file', files);
   await page.waitForFunction(() => document.querySelector('#count').textContent.includes('photo'), null, { timeout: 30000 });
   await page.waitForTimeout(1500);

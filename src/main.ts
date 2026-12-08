@@ -3,7 +3,7 @@ import workerUrl from './worker.ts?worker&url';
 import { autoRatio, type Anchor, type FitMode } from './layout';
 import { LIMITS, INSTAGRAM } from './limits';
 import { safeBaseName, uniqueNamer } from './names';
-import { PRESETS, getPreset, type PresetId } from './presets';
+import { DEFAULT_PRESET, PRESETS, getPreset, type PresetId } from './presets';
 import type { ProcessRequest, ProcessResponse, ProcessSettings, Resampler } from './protocol';
 import { IMAGE_KINDS, sniff, type Kind } from './sniff';
 import { safeUnzip, type ZipBudget } from './zip';
@@ -137,7 +137,7 @@ let busy = false;
 
 function buildPresetCards() {
   const fs = $('presets');
-  PRESETS.forEach((p, i) => {
+  PRESETS.forEach((p) => {
     const r = p.ratio ?? 4 / 5;
     const box = 28;
     const w = r >= 1 ? box : Math.round(box * r);
@@ -148,7 +148,7 @@ function buildPresetCards() {
     i_.style.height = `${hgt}px`;
     if (p.ratio === null) i_.style.borderStyle = 'dashed';
     const input = h('input', { type: 'radio', name: 'preset', value: p.id });
-    if (i === 0) input.checked = true;
+    if (p.id === DEFAULT_PRESET) input.checked = true;
     fs.append(
       h('label', { class: 'preset' }, input, shape, h('span', { class: 'preset-body' }, h('b', { text: p.label }), h('small', { text: p.hint }))),
     );
@@ -158,7 +158,7 @@ function buildPresetCards() {
 function readSettings(): ProcessSettings & { numbered: boolean; carousel: boolean } {
   const form = $<HTMLFormElement>('settings');
   const fd = new FormData(form);
-  const preset = (fd.get('preset') as PresetId) || 'auto';
+  const preset = (fd.get('preset') as PresetId) || DEFAULT_PRESET;
   const bg = String(fd.get('bg') ?? '#ffffff');
   const custom = $<HTMLInputElement>('bg-color').value;
   const color = bg === 'custom' ? custom : bg === 'blur' ? '#ffffff' : bg;

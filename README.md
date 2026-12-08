@@ -5,9 +5,9 @@ Get photos ready for Instagram at the highest quality it accepts. Everything run
 - Input: JPEG, PNG, WebP, AVIF, HEIC/HEIF (iPhone), GIF (first frame), BMP. Upload one file, many files, or `.zip` archives.
 - Output: sRGB progressive JPEG from MozJPEG, at the exact Instagram dimensions, with all metadata removed.
 - Presets:
+  - **Story, Reel and Reel cover at 9:16 (the default)**
   - Feed, keeping the photo's own ratio (clamped to what Instagram accepts)
   - Feed 3:4, 4:5, 1:1 and 1.91:1
-  - Story, Reel and Reel cover at 9:16
 - Fit modes:
   - **Pad**: no cropping. The padding can be white, black, a custom colour or a blurred copy of the photo.
   - **Crop**: you choose the anchor (top/left, centre, bottom/right).
@@ -49,6 +49,10 @@ From Meta's official [IG User Media reference](https://developers.facebook.com/d
 The older Help Centre text still says photos are "reduced to 1080 px wide". So 1440 is the documented maximum, but the app may still display 1080. The UI offers both and defaults to 1440.
 
 **Why JPEG?** Instagram re-encodes every upload. A high-quality JPEG at the exact final size gives its encoder the cleanest input. PNG, HEIC and WebP gain nothing, and some are rejected outright.
+
+**What about JPEG XL, AVIF, WebP or HEIC as the output?** Meta's publishing API accepts JPEG only. The app may take PNG or HEIC from your camera roll, but it converts them to JPEG and then re-compresses that JPEG on its servers. Nothing official says Instagram accepts JPEG XL at all. Even if it did, it would be re-encoded the same way, so a newer format can't make what your followers see any better. The upload just risks being rejected or converted badly. JPEG XL is still worth accepting as an *input* for people whose cameras or editors produce it (not yet implemented).
+
+The one format feature Instagram does use beyond plain JPEG is **Ultra HDR**: a JPEG with an HDR gain map, shown on HDR-capable phones. This app outputs SDR and drops gain maps (see limitations).
 
 **Why resize ourselves?** Instagram's server-side resize plus heavy re-compression is where most quality is lost. By uploading at exactly the target size, Instagram only has to re-compress, not resample.
 
@@ -131,6 +135,8 @@ require-trusted-types-for 'script'; trusted-types insta-prep-worker; upgrade-ins
 - **Video** (Reels) isn't converted. A future version could use ffmpeg.wasm or WebCodecs for H.264 1080×1920 at 30 fps.
 - HEIC decoded by libheif (Chrome/Firefox) ignores the Display-P3 profile, so colours are slightly less saturated. Safari decodes it natively and colour-correct. A notice is shown when this happens.
 - Animated GIF/WebP: only the first frame is used.
+- **Ultra HDR gain maps are dropped**, so output is SDR. Keeping HDR would mean resizing the gain map alongside the image and re-attaching it (ISO 21496-1 / Ultra HDR JPEG).
+- **JPEG XL input** isn't supported yet. It could be added with native decoding (Safari, recent Chrome) plus a `@jsquash/jxl` WASM fallback.
 - TIFF and camera RAW aren't supported, because browsers can't decode them natively. Export to JPEG first.
 - Possible additions:
   - "Split panorama into carousel" (seamless swipe)

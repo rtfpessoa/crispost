@@ -13,6 +13,14 @@ export interface Preset {
 
 export const PRESETS: readonly Preset[] = [
   {
+    id: 'story',
+    label: 'Story / Reel / Reel cover 9:16',
+    ratio: 9 / 16,
+    fixed: { width: 1080, height: 1920 },
+    hint: 'Full-screen 1080×1920. Keep text out of the top ~14% and bottom ~35% (UI overlays).',
+    slug: 'story-9x16',
+  },
+  {
     id: 'auto',
     label: 'Feed · keep original ratio',
     ratio: null,
@@ -41,15 +49,10 @@ export const PRESETS: readonly Preset[] = [
     hint: 'Widest feed post. Shows small in the feed and is heavily cropped on the 3:4 grid.',
     slug: 'feed-191x1',
   },
-  {
-    id: 'story',
-    label: 'Story / Reel / Reel cover 9:16',
-    ratio: 9 / 16,
-    fixed: { width: 1080, height: 1920 },
-    hint: 'Full-screen 1080×1920. Keep text out of the top ~14% and bottom ~35% (UI overlays).',
-    slug: 'story-9x16',
-  },
 ] as const;
+
+/** Preset selected when the app opens. */
+export const DEFAULT_PRESET: PresetId = 'story';
 
 export function getPreset(id: PresetId): Preset {
   const p = PRESETS.find((x) => x.id === id);
