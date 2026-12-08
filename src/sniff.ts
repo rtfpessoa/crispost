@@ -3,15 +3,19 @@
  * and read their pixel dimensions from the header WITHOUT decoding, so oversized
  * "decompression bomb" images can be rejected before they reach a decoder.
  */
-export type Kind = 'jpeg' | 'png' | 'gif' | 'webp' | 'bmp' | 'avif' | 'heic' | 'zip' | 'unknown';
+export type Kind = 'jpeg' | 'png' | 'gif' | 'webp' | 'bmp' | 'avif' | 'heic' | 'jxl' | 'zip' | 'unknown';
 
 export interface Sniffed {
   kind: Kind;
   width?: number;
   height?: number;
+  /** HEIF/AVIF 'nclx' colour signalling (ITU-T H.273 codes), when present. */
+  nclx?: { primaries: number; transfer: number };
+  /** HEIF/AVIF embedded ICC profile ('colr' box of type prof/rICC), when present. */
+  icc?: Uint8Array;
 }
 
-export const IMAGE_KINDS: readonly Kind[] = ['jpeg', 'png', 'gif', 'webp', 'bmp', 'avif', 'heic'];
+export const IMAGE_KINDS: readonly Kind[] = ['jpeg', 'png', 'gif', 'webp', 'bmp', 'avif', 'heic', 'jxl'];
 
 const ascii = (b: Uint8Array, off: number, len: number): string => {
   let s = '';
@@ -51,10 +55,21 @@ export function sniff(bytes: Uint8Array): Sniffed {
   // ZIP (local file header, or empty archive)
   if (b[0] === 0x50 && b[1] === 0x4b && ((b[2] === 3 && b[3] === 4) || (b[2] === 5 && b[3] === 6))) return { kind: 'zip' };
 
+  // JPEG XL: bare codestream (FF 0A) or ISO-BMFF container ("JXL " signature box)
+  if (b[0] === 0xff && b[1] === 0x0a) return { kind: 'jxl', ...jxlSize(b, 0) };
+  if (dv.getUint32(0) === 12 && ascii(b, 4, 4) === 'JXL ' && dv.getUint32(8) === 0x0d0a870a) {
+    const cs = jxlCodestreamOffset(b, dv);
+    return { kind: 'jxl', ...(cs >= 0 ? jxlSize(b, cs) : {}) };
+  }
+
   // ISO-BMFF (HEIF / AVIF)
   if (ascii(b, 4, 4) === 'ftyp') {
     const kind = isobmffKind(b, dv);
-    if (kind) return { kind, ...ispeSize(b, dv) };
+    if (kind) {
+      const nclx = nclxInfo(b, dv);
+      const icc = colrIcc(b, dv);
+      return { kind, ...ispeSize(b, dv), ...(nclx ? { nclx } : {}), ...(icc ? { icc } : {}) };
+    }
   }
 
   return { kind: 'unknown' };
@@ -119,4 +134,79 @@ function ispeSize(b: Uint8Array, dv: DataView): { width?: number; height?: numbe
     }
   }
   return best ?? {};
+}
+
+/** First 'colr' box of type 'nclx' (H.273 colour primaries / transfer characteristics). */
+function nclxInfo(b: Uint8Array, dv: DataView): { primaries: number; transfer: number } | undefined {
+  const end = Math.min(b.length - 12, 4 * 1024 * 1024);
+  for (let i = 4; i < end; i++) {
+    if (b[i] === 0x63 && b[i + 1] === 0x6f && b[i + 2] === 0x6c && b[i + 3] === 0x72 && ascii(b, i + 4, 4) === 'nclx') {
+      return { primaries: dv.getUint16(i + 8), transfer: dv.getUint16(i + 10) };
+    }
+  }
+  return undefined;
+}
+
+/** First 'colr' box carrying an ICC profile (types 'prof' / 'rICC'). Size-checked against the buffer. */
+function colrIcc(b: Uint8Array, dv: DataView): Uint8Array | undefined {
+  const end = Math.min(b.length - 12, 4 * 1024 * 1024);
+  for (let i = 4; i < end; i++) {
+    if (b[i] === 0x63 && b[i + 1] === 0x6f && b[i + 2] === 0x6c && b[i + 3] === 0x72) {
+      const t = ascii(b, i + 4, 4);
+      if (t !== 'prof' && t !== 'rICC') continue;
+      const boxSize = dv.getUint32(i - 4);
+      const len = boxSize - 12;
+      if (len < 128 || len > 1024 * 1024 || i + 8 + len > b.length) return undefined;
+      return b.slice(i + 8, i + 8 + len);
+    }
+  }
+  return undefined;
+}
+
+/** Offset of the codestream inside a JPEG XL container ('jxlc', or the first 'jxlp' part). */
+function jxlCodestreamOffset(b: Uint8Array, dv: DataView): number {
+  let off = 12;
+  for (let n = 0; n < 64 && off + 8 <= b.length; n++) {
+    let size = dv.getUint32(off);
+    const type = ascii(b, off + 4, 4);
+    let header = 8;
+    if (size === 1) {
+      if (off + 16 > b.length) return -1;
+      size = dv.getUint32(off + 8) * 2 ** 32 + dv.getUint32(off + 12);
+      header = 16;
+    }
+    if (type === 'jxlc') return off + header;
+    if (type === 'jxlp') return off + header + 4; // 4-byte part index precedes the data
+    if (size === 0 || size < header) return -1; // box runs to EOF (not a codestream) or corrupt
+    off += size;
+  }
+  return -1;
+}
+
+/** JPEG XL SizeHeader (ISO/IEC 18181-1 §D.2). Bits are read least-significant first. */
+function jxlSize(b: Uint8Array, start: number): { width?: number; height?: number } {
+  if (b[start] !== 0xff || b[start + 1] !== 0x0a) return {};
+  let pos = (start + 2) * 8;
+  const bits = (n: number): number => {
+    let v = 0;
+    for (let i = 0; i < n; i++, pos++) {
+      const byte = b[pos >> 3];
+      if (byte === undefined) throw new RangeError('truncated');
+      v += ((byte >> (pos & 7)) & 1) * 2 ** i;
+    }
+    return v;
+  };
+  const u32dim = () => bits([9, 13, 18, 30][bits(2)]) + 1;
+  try {
+    const small = bits(1) === 1;
+    const height = small ? (bits(5) + 1) * 8 : u32dim();
+    const ratio = bits(3);
+    const RATIOS: Record<number, [number, number]> = { 1: [1, 1], 2: [12, 10], 3: [4, 3], 4: [3, 2], 5: [16, 9], 6: [5, 4], 7: [2, 1] };
+    let width: number;
+    if (ratio === 0) width = small ? (bits(5) + 1) * 8 : u32dim();
+    else width = Math.floor((height * RATIOS[ratio][0]) / RATIOS[ratio][1]);
+    return { width, height };
+  } catch {
+    return {};
+  }
 }

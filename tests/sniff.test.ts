@@ -52,3 +52,44 @@ describe('sniff', () => {
     expect(sniff(bytes([0xff, 0xd8, 0xff, 0xe0, 0xff, 0xff])).kind).toBe('jpeg');
   });
 });
+
+describe('sniff: JPEG XL', () => {
+  // Build a SizeHeader bit stream (LSB-first) for tests.
+  const jxl = (fields: [number, number][]) => {
+    const out = [0xff, 0x0a];
+    let acc = 0, n = 0;
+    for (const [value, width] of fields) for (let i = 0; i < width; i++) {
+      acc |= ((value >> i) & 1) << n++;
+      if (n === 8) { out.push(acc); acc = 0; n = 0; }
+    }
+    if (n) out.push(acc);
+    while (out.length < 64) out.push(0);
+    return new Uint8Array(out);
+  };
+  it('small (div8) header with explicit width', () => {
+    // small=1, h=(9+1)*8=80, ratio=0, w=(19+1)*8=160
+    expect(sniff(jxl([[1, 1], [9, 5], [0, 3], [19, 5]]))).toEqual({ kind: 'jxl', width: 160, height: 80 });
+  });
+  it('large header with ratio 16:9', () => {
+    // small=0, sel=1 (13 bits) h-1=2159, ratio=5 → w = floor(2160*16/9) = 3840
+    expect(sniff(jxl([[0, 1], [1, 2], [2159, 13], [5, 3]]))).toEqual({ kind: 'jxl', width: 3840, height: 2160 });
+  });
+  it('large header with explicit 30-bit width', () => {
+    expect(sniff(jxl([[0, 1], [0, 2], [299, 9], [0, 3], [3, 2], [99999, 30]]))).toEqual({ kind: 'jxl', width: 100000, height: 300 });
+  });
+  it('container with jxlp parts', () => {
+    const cs = jxl([[1, 1], [0, 5], [1, 3]]).slice(0, 8); // 8×8
+    const box = (type: string, payload: number[]) => [...u32(8 + payload.length), ...Array.from(type, (c) => c.charCodeAt(0)), ...payload];
+    const bytes = new Uint8Array([...u32(12), ...Array.from('JXL ', (c) => c.charCodeAt(0)), 0x0d, 0x0a, 0x87, 0x0a,
+      ...box('ftyp', [...Array.from('jxl ', (c) => c.charCodeAt(0)), 0, 0, 0, 0, ...Array.from('jxl ', (c) => c.charCodeAt(0))]),
+      ...box('jxlp', [0, 0, 0, 0, ...cs]), ...new Array(32).fill(0)]);
+    expect(sniff(bytes)).toEqual({ kind: 'jxl', width: 8, height: 8 });
+  });
+});
+
+describe('sniff: HEIF colour', () => {
+  it('reads nclx primaries / transfer', () => {
+    const b = bytes(u32(24), 'ftyp', 'avif', u32(0), 'mif1', 'avif', u32(20), 'ispe', u32(0), u32(100), u32(50), u32(19), 'colr', 'nclx', u16(9), u16(16), u16(9), [0x80]);
+    expect(sniff(b)).toEqual({ kind: 'avif', width: 100, height: 50, nclx: { primaries: 9, transfer: 16 } });
+  });
+});

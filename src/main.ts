@@ -99,8 +99,8 @@ class Pool {
   }
 }
 
-const deviceMemory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8;
-const poolSize = Math.max(1, Math.min(deviceMemory <= 4 ? 1 : 3, (navigator.hardwareConcurrency || 2) - 1));
+// One engine worker: libvips is itself multi-threaded, and one instance keeps memory predictable.
+const poolSize = 1;
 let pool: Pool | null = null;
 const getPool = () => (pool ??= new Pool(poolSize));
 
@@ -114,6 +114,8 @@ interface Result {
   width: number;
   height: number;
   quality: number;
+  hdr: boolean;
+  colour: 'srgb' | 'p3';
   warnings: string[];
 }
 
@@ -121,6 +123,8 @@ interface Item {
   id: number;
   name: string; // original (untrusted) name, display only
   kind: Kind;
+  nclx?: { primaries: number; transfer: number };
+  icc?: Uint8Array;
   bytes: Uint8Array;
   width: number;
   height: number;
@@ -171,6 +175,8 @@ function readSettings(): ProcessSettings & { numbered: boolean; carousel: boolea
     noUpscale: $<HTMLInputElement>('noup').checked,
     quality: Number($<HTMLInputElement>('quality').value),
     chroma444: $<HTMLInputElement>('chroma').checked,
+    hdr: $<HTMLInputElement>('hdr').checked,
+    wideColour: $<HTMLInputElement>('wide').checked,
     resampler: $<HTMLSelectElement>('resampler').value as Resampler,
     background: { mode: bg === 'blur' ? 'blur' : 'color', color: /^#[0-9a-f]{6}$/i.test(color) ? color : '#ffffff' },
     numbered: $<HTMLInputElement>('numbered').checked,
@@ -214,7 +220,7 @@ function acceptImage(name: string, bytes: Uint8Array): void {
     return reject(name, `${sn.width}×${sn.height} exceeds the ${LIMITS.maxPixels / 1e6} MP safety limit.`);
   }
   if (sn.kind === 'gif') reject(name, 'animated GIFs: only the first frame is used.', true);
-  items.push({ id: nextId++, name, kind: sn.kind, bytes, width: sn.width, height: sn.height });
+  items.push({ id: nextId++, name, kind: sn.kind, nclx: sn.nclx, icc: sn.icc, bytes, width: sn.width, height: sn.height });
 }
 
 async function addFiles(files: File[]) {
@@ -317,6 +323,8 @@ async function processAll() {
       id: it.id,
       bytes: it.bytes.slice().buffer as ArrayBuffer,
       kind: it.kind,
+      nclx: it.nclx,
+      icc: it.icc,
       settings: { ...settings, ...extra },
     };
     const res = await getPool().run(req);
@@ -324,7 +332,17 @@ async function processAll() {
       const prefix = s.numbered ? `${String(index + 1).padStart(pad, '0')}_` : '';
       const name = namer(`${prefix}${safeBaseName(it.name)}_${preset.slug}_${res.width}x${res.height}.jpg`);
       const blob = new Blob([res.jpeg], { type: 'image/jpeg' });
-      it.result = { blob, url: URL.createObjectURL(blob), name, width: res.width, height: res.height, quality: res.quality, warnings: res.warnings };
+      it.result = {
+        blob,
+        url: URL.createObjectURL(blob),
+        name,
+        width: res.width,
+        height: res.height,
+        quality: res.quality,
+        hdr: res.hdr,
+        colour: res.colour,
+        warnings: res.warnings,
+      };
       return res;
     }
     it.error = res.message;
@@ -403,6 +421,13 @@ function renderResults() {
           frame,
           h('span', { class: 'nm', text: r.name }),
           h('span', { class: 'meta' }, h('span', { text: `${r.width} × ${r.height}` }), h('span', { text: `${fmtBytes(r.blob.size)} · q${r.quality}` })),
+          (r.hdr || r.colour === 'p3') &&
+            h(
+              'span',
+              { class: 'badges' },
+              r.hdr && h('span', { class: 'badge hdr', text: 'Ultra HDR', title: 'Gain-map JPEG: brighter highlights on HDR screens' }),
+              r.colour === 'p3' && h('span', { class: 'badge p3', text: 'Display P3', title: 'Wide colour kept' }),
+            ),
           ...r.warnings.map((w) => h('p', { class: 'warn', text: w })),
           h('a', { class: 'dl', href: r.url, download: r.name, text: 'Download' }),
         );
@@ -439,6 +464,11 @@ function downloadAll() {
 
 function init() {
   $('max-images').textContent = String(LIMITS.maxImages);
+  if (!globalThis.crossOriginIsolated) {
+    const f = $('fatal');
+    f.textContent = 'This site is missing its COOP/COEP security headers, so the image engine cannot start. Deploy with dist/_headers (see README).';
+    f.hidden = false;
+  }
   buildPresetCards();
   syncSettingsUI();
 

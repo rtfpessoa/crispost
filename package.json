@@ -11,10 +11,9 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@jsquash/jpeg": "1.6.0",
-    "@jsquash/resize": "2.1.1",
     "fflate": "0.8.4",
-    "libheif-js": "1.23.7"
+    "libheif-js": "1.23.7",
+    "wasm-vips": "0.0.20"
   },
   "devDependencies": {
     "@types/node": "22.20.7",

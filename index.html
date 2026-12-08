@@ -24,9 +24,9 @@
       <section class="panel" aria-labelledby="h-files">
         <h2 id="h-files">1 · Add photos</h2>
         <label id="drop" class="drop" tabindex="0">
-          <input id="file" type="file" multiple accept="image/jpeg,image/png,image/webp,image/avif,image/heic,image/heif,image/gif,image/bmp,.heic,.heif,.avif,.zip,application/zip" />
+          <input id="file" type="file" multiple accept="image/jpeg,image/png,image/webp,image/avif,image/heic,image/heif,image/jxl,image/gif,image/bmp,.heic,.heif,.avif,.jxl,.zip,application/zip" />
           <strong>Drop photos or a .zip here</strong>
-          <span>or click to choose · JPEG, PNG, WebP, AVIF, HEIC/HEIF, GIF, BMP · up to <span id="max-images"></span> photos</span>
+          <span>or click to choose · JPEG (incl. Ultra HDR), HEIC, JPEG XL, AVIF, PNG, WebP, GIF, BMP · up to <span id="max-images"></span> photos</span>
         </label>
         <ul id="rejects" class="rejects" aria-live="polite"></ul>
         <div class="list-head">
@@ -80,6 +80,11 @@
           </div>
 
           <div class="row">
+            <label class="check"><input type="checkbox" id="hdr" checked /> Keep HDR <small>(Ultra HDR JPEG — brighter highlights on HDR phones, for Ultra HDR / HDR JPEG XL sources)</small></label>
+            <label class="check"><input type="checkbox" id="wide" checked /> Keep wide colour <small>(Display P3 for iPhone / wide-gamut photos; Instagram keeps it)</small></label>
+          </div>
+
+          <div class="row">
             <label class="check"><input type="checkbox" id="carousel" /> Carousel: give every photo the first photo's shape <small>(Instagram crops all slides to the first one)</small></label>
             <label class="check"><input type="checkbox" id="numbered" checked /> Number files in upload order</label>
           </div>
@@ -87,15 +92,15 @@
           <details class="advanced">
             <summary>Advanced quality settings</summary>
             <div class="row">
-              <label class="range">JPEG quality <output id="q-out">92</output>
-                <input type="range" id="quality" min="75" max="100" step="1" value="92" />
+              <label class="range">JPEG quality <output id="q-out">95</output>
+                <input type="range" id="quality" min="75" max="100" step="1" value="95" />
               </label>
               <label class="check"><input type="checkbox" id="chroma" checked /> Full colour resolution (4:4:4 chroma)</label>
               <label class="check"><input type="checkbox" id="noup" checked /> Never upscale small photos (feed)</label>
               <label class="select">Resampling
                 <select id="resampler">
-                  <option value="magicKernelSharp2021" selected>Magic Kernel Sharp 2021 (what Instagram uses)</option>
-                  <option value="lanczos3">Lanczos3 (linear light)</option>
+                  <option value="lanczos3" selected>Lanczos3 — most faithful</option>
+                  <option value="mks2021">Magic Kernel Sharp 2021 — crisper (what Instagram uses)</option>
                 </select>
               </label>
             </div>
@@ -124,10 +129,13 @@
           <li>Carousels hold up to 20 photos and every slide takes the first slide's shape.</li>
           <li>The profile grid shows a centred 3:4 crop of every post; Stories/Reels UI covers roughly the top 14% and bottom 35%.</li>
           <li>Ads, boosted posts and most scheduling tools (Meta API) still require 4:5 … 1.91:1 — use 4:5 rather than 3:4 there.</li>
+          <li>Ultra HDR shows as HDR on HDR-capable phones for single feed posts and Reels uploaded from the app; Stories, carousels, the website and scheduling tools may show only the (still full-quality) SDR version.</li>
+          <li>Transfer the files to your phone without recompression (AirDrop, USB, or a cloud app's "original" download) so the gain map and P3 profile survive.</li>
         </ul>
       </section>
     </main>
-    <footer>Output: MozJPEG progressive JPEG · sRGB · no metadata (location &amp; camera data are removed).</footer>
+    <footer>Engine: libvips (WebAssembly) · colour-managed, linear-light resampling · MozJPEG · Ultra HDR · no EXIF/GPS metadata in the output.</footer>
+    <p id="fatal" class="fatal" role="alert" hidden></p>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

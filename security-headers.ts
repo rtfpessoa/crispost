@@ -4,7 +4,7 @@
  */
 export const CSP = [
   "default-src 'none'",
-  "script-src 'self' 'wasm-unsafe-eval'", // WASM codecs; no inline scripts, no eval
+  "script-src 'self' 'wasm-unsafe-eval'", // WASM (libvips); no inline scripts, no JS eval
   "worker-src 'self'",
   "connect-src 'self'", // .wasm files are fetched from our own origin only
   "img-src 'self' blob:",
@@ -16,7 +16,8 @@ export const CSP = [
   "frame-ancestors 'none'",
   "object-src 'none'",
   "require-trusted-types-for 'script'",
-  "trusted-types insta-prep-worker",
+  // insta-prep-worker: our worker URL; default: same-origin-only policy for wasm-vips' thread workers
+  "trusted-types insta-prep-worker default",
   'upgrade-insecure-requests',
 ].join('; ');
 

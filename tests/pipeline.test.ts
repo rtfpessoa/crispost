@@ -1,0 +1,245 @@
+import Vips from 'wasm-vips';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { decodeHeic } from '../src/heic';
+import { configureVips, runPipeline, type Vips as VipsT } from '../src/pipeline';
+import type { ProcessSettings } from '../src/protocol';
+import { sniff } from '../src/sniff';
+
+let vips: VipsT;
+beforeAll(async () => {
+  vips = (await Vips({ dynamicLibraries: ['vips-jxl.wasm', 'vips-heif.wasm'] })) as VipsT;
+}, 60_000);
+
+const S = (o: Partial<ProcessSettings> = {}): ProcessSettings => ({
+  preset: 'auto',
+  width: 1080,
+  fit: 'pad',
+  anchor: 'center',
+  border: 0,
+  noUpscale: false,
+  quality: 95,
+  chroma444: true,
+  resampler: 'lanczos3',
+  background: { mode: 'color', color: '#ffffff' },
+  hdr: true,
+  wideColour: true,
+  ...o,
+});
+
+/** A test photo: horizontal gradient + a pure-red block (out of nothing special). */
+function photo(w: number, h: number) {
+  const x = vips.Image.xyz(w, h);
+  const r = x.extractBand(0).linear(255 / w, 0);
+  const g = x.extractBand(1).linear(255 / h, 0);
+  const b = r.linear(-1, 255);
+  return r.bandjoin([g, b]).cast('uchar').copy({ interpretation: 'srgb' });
+}
+
+const run = (bytes: Uint8Array, settings: ProcessSettings) => {
+  const sn = sniff(bytes);
+  return runPipeline(vips, { bytes, kind: sn.kind, nclx: sn.nclx, icc: sn.icc, settings, decodeExternal: (b) => decodeHeic(b) });
+};
+/** Test-side decode (the pipeline re-blocks all loaders after each job). */
+const load = (b: Uint8Array) => {
+  vips.operationBlock('VipsForeignLoad', false);
+  for (const l of ['VipsForeignLoadJpeg', 'VipsForeignLoadUhdr']) vips.operationBlock(l, false);
+  return vips.Image.newFromBuffer(b);
+};
+const hasIcc = (im: ReturnType<typeof load>) => im.getTypeof('icc-profile-data') !== 0;
+
+describe('pipeline (libvips)', () => {
+  beforeAll(() => configureVips(vips));
+
+  it('sRGB JPEG → exact size, metadata stripped, 4:4:4 progressive', async () => {
+    const src = photo(3000, 2000).jpegsaveBuffer({ Q: 95 });
+    const out = await run(src, S({ preset: 'portrait45', fit: 'crop' }));
+    expect([out.width, out.height]).toEqual([1080, 1350]);
+    const im = load(out.jpeg);
+    expect([im.width, im.height]).toEqual([1080, 1350]);
+    expect(im.getTypeof('exif-data')).toBe(0);
+    expect(hasIcc(im)).toBe(false);
+    expect(out.colour).toBe('srgb');
+    expect(out.hdr).toBe(false);
+    expect(im.getString('vips-loader')).toBe('jpegload_buffer');
+    expect(im.getInt('interlaced')).toBe(1);
+    expect(im.getString('jpeg-chroma-subsample')).toBe('4:4:4');
+  });
+
+  it('applies EXIF orientation before cropping', async () => {
+    const im = photo(400, 200).copy();
+    im.setInt('orientation', 6);
+    const out = await run(im.jpegsaveBuffer({ Q: 95, keep: 'exif' }), S({ preset: 'auto' }));
+    expect(out.srcW).toBe(200);
+    expect(out.srcH).toBe(400);
+  });
+
+  it('resamples in linear light (1-px checkerboard → ~188, not 128)', async () => {
+    const x = vips.Image.xyz(800, 800);
+    const check = x.extractBand(0).add(x.extractBand(1)).remainder(2).linear(255, 0).cast('uchar');
+    const rgb = check.bandjoin([check, check]).copy({ interpretation: 'srgb' });
+    const out = await run(rgb.pngsaveBuffer(), S({ preset: 'square', width: 400 }));
+    const mean = load(out.jpeg).avg();
+    expect(mean).toBeGreaterThan(180);
+    expect(mean).toBeLessThan(195);
+  });
+
+  it('keeps Display P3 for wide-gamut sources (or converts when asked)', async () => {
+    const p3 = photo(1200, 1200).iccTransform('p3', { input_profile: 'srgb' }).jpegsaveBuffer({ Q: 95, keep: 'icc' });
+    const keep = await run(p3, S({ preset: 'square' }));
+    expect(keep.colour).toBe('p3');
+    expect(hasIcc(load(keep.jpeg))).toBe(true);
+    const conv = await run(p3, S({ preset: 'square', wideColour: false }));
+    expect(conv.colour).toBe('srgb');
+    expect(hasIcc(load(conv.jpeg))).toBe(false);
+  });
+
+  it('flattens transparency onto the chosen colour', async () => {
+    const rgba = photo(300, 300).bandjoin(vips.Image.black(300, 300).cast('uchar')); // fully transparent
+    const out = await run(rgba.pngsaveBuffer(), S({ preset: 'square', width: 320, background: { mode: 'color', color: '#000000' } }));
+    expect(load(out.jpeg).avg()).toBeLessThan(2);
+  });
+
+  it('carries an Ultra HDR gain map through crop + resize', async () => {
+    const hdr = photo(2000, 1600).colourspace('scrgb').linear([4, 4, 4], [0, 0, 0]);
+    const uhdr = hdr.uhdrsaveBuffer({ Q: 95 });
+    const out = await run(uhdr, S({ preset: 'square', fit: 'crop' }));
+    expect(out.hdr).toBe(true);
+    const im = load(out.jpeg);
+    expect(im.getString('vips-loader')).toBe('uhdrload_buffer');
+    const g = im.gainmap!;
+    expect(g.width / im.width).toBeCloseTo(0.5, 1);
+    expect(g.height / im.height).toBeCloseTo(0.5, 1);
+    expect(g.avg()).toBeGreaterThan(20); // still boosting
+  });
+
+  it('pads the gain map with a neutral (no-boost) value', async () => {
+    const hdr = photo(2000, 1000).colourspace('scrgb').linear([4, 4, 4], [0, 0, 0]);
+    const out = await run(hdr.uhdrsaveBuffer({ Q: 95 }), S({ preset: 'square', fit: 'pad' }));
+    const g = load(out.jpeg).gainmap!;
+    // Top rows of the gain map are padding → neutral.
+    const top = g.crop(0, 0, g.width, Math.floor(g.height * 0.2)).avg();
+    const mid = g.crop(0, Math.floor(g.height * 0.4), g.width, Math.floor(g.height * 0.2)).avg();
+    expect(top).toBeLessThan(5);
+    expect(mid).toBeGreaterThan(20);
+  });
+
+  it('drops the gain map when HDR output is off', async () => {
+    const uhdr = photo(1200, 1200).colourspace('scrgb').linear([4, 4, 4], [0, 0, 0]).uhdrsaveBuffer({ Q: 95 });
+    const out = await run(uhdr, S({ preset: 'square', hdr: false }));
+    expect(out.hdr).toBe(false);
+    expect(load(out.jpeg).getString('vips-loader')).toBe('jpegload_buffer');
+  });
+
+  it('JPEG XL input (SDR) with header dimensions known before decoding', async () => {
+    const jxl = photo(1500, 1000).jxlsaveBuffer({ Q: 95 });
+    const sn = sniff(jxl);
+    expect(sn).toMatchObject({ kind: 'jxl', width: 1500, height: 1000 });
+    const out = await run(jxl, S({ preset: 'auto' }));
+    expect([out.width, out.height]).toEqual([1080, 720]);
+  });
+
+  it('HDR JPEG XL → Ultra HDR (gain map computed)', async () => {
+    const jxl = photo(1200, 1500).colourspace('scrgb').linear([3, 3, 3], [0, 0, 0]).jxlsaveBuffer({ Q: 95 });
+    const out = await run(jxl, S({ preset: 'portrait45' }));
+    expect(out.hdr).toBe(true);
+    expect(load(out.jpeg).getString('vips-loader')).toBe('uhdrload_buffer');
+    const sdr = await run(jxl, S({ preset: 'portrait45', hdr: false }));
+    expect(sdr.hdr).toBe(false);
+    expect(load(sdr.jpeg).getString('vips-loader')).toBe('jpegload_buffer');
+  });
+
+  it('only the decoder for the sniffed type can run (SVG, TIFF, mislabelled files)', async () => {
+    const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>');
+    await expect(runPipeline(vips, { bytes: svg, kind: 'jpeg', settings: S() })).rejects.toBeTruthy();
+    const tiff = photo(50, 50).tiffsaveBuffer();
+    await expect(runPipeline(vips, { bytes: tiff, kind: 'jpeg', settings: S() })).rejects.toBeTruthy();
+    // A real JXL that claims to be a JPEG must not reach libjxl.
+    const jxl = photo(50, 50).jxlsaveBuffer({ Q: 90 });
+    await expect(runPipeline(vips, { bytes: jxl, kind: 'jpeg', settings: S() })).rejects.toBeTruthy();
+    // A PNG claimed as PNG is fine.
+    await expect(runPipeline(vips, { bytes: photo(50, 50).pngsaveBuffer(), kind: 'png', settings: S({ preset: 'square' }) })).resolves.toBeTruthy();
+  });
+
+  it('rejects pixel bombs from the header, before decoding', async () => {
+    const big = vips.Image.black(12000, 9000).cast('uchar').pngsaveBuffer({ compression: 9 });
+    await expect(run(big, S())).rejects.toThrow(/megapixels/);
+  });
+
+  it('HEIC (HEVC) via libheif, keeping its embedded Display P3 profile', async () => {
+    const heic = new Uint8Array(readFileSync(new URL('./fixtures/p3.heic', import.meta.url)));
+    const sn = sniff(heic);
+    expect(sn.kind).toBe('heic');
+    expect(sn.icc?.byteLength).toBeGreaterThan(128);
+    const out = await run(heic, S({ preset: 'auto', noUpscale: true }));
+    expect([out.width, out.height]).toEqual([400, 300]);
+    expect(out.colour).toBe('p3');
+    const im = load(out.jpeg);
+    // the red block keeps its colour (P3 red stays P3 red), and the image isn't black/blank
+    const px = im.getpoint(70, 70);
+    expect(px[0]).toBeGreaterThan(200);
+    expect(px[1]).toBeLessThan(60);
+    const srgb = await run(heic, S({ preset: 'auto', noUpscale: true, wideColour: false }));
+    expect(srgb.colour).toBe('srgb');
+    // P3 red is outside sRGB: converting must clip it to (close to) pure sRGB red.
+    const q = load(srgb.jpeg).getpoint(70, 70);
+    expect(q[0]).toBeGreaterThan(240);
+  });
+
+  it('pads with a blurred copy of the photo', async () => {
+    const out = await run(photo(2000, 800).jpegsaveBuffer({ Q: 95 }), S({ preset: 'story', background: { mode: 'blur', color: '#ffffff' } }));
+    expect([out.width, out.height]).toEqual([1080, 1920]);
+    const im = load(out.jpeg);
+    expect(im.crop(0, 0, 1080, 200).deviate()).toBeGreaterThan(2); // not a flat colour
+  });
+});
+
+describe('Ultra HDR XMP (v1.0 compatibility)', () => {
+  beforeAll(() => configureVips(vips));
+  const latin = (b: Uint8Array) => new TextDecoder('latin1').decode(b);
+
+  it('writes hdrgm XMP in both images and keeps MPF + ISO 21496-1 consistent', async () => {
+    const uhdr = photo(1600, 1200).colourspace('scrgb').linear([4, 4, 4], [0, 0, 0]).uhdrsaveBuffer({ Q: 95 });
+    const out = await run(uhdr, S({ preset: 'square', fit: 'pad' }));
+    const s = latin(out.jpeg);
+    expect(s).toContain('hdrgm:Version="1.0"');
+    expect(s).toContain('Item:Semantic="GainMap"');
+    expect(s).toMatch(/hdrgm:GainMapMax="[0-9.]+"/);
+    expect(s).toContain('urn:iso:std:iso:ts:21496:-1');
+    // Item:Length must equal the gain-map JPEG's real length, and the MPF must point at it.
+    const len = Number(/Item:Length="(\d+)"/.exec(s)![1]);
+    const gain = out.jpeg.subarray(out.jpeg.length - len);
+    expect([gain[0], gain[1]]).toEqual([0xff, 0xd8]);
+    expect(latin(gain)).toContain('hdrgm:HDRCapacityMax');
+    // libultrahdr still decodes it as Ultra HDR, with the same gain map size.
+    const im = load(out.jpeg);
+    expect(im.getString('vips-loader')).toBe('uhdrload_buffer');
+    expect(im.gainmap!.width).toBe(Math.round(im.width / 2));
+    // and both JPEGs decode on their own (independent of the MPF container)
+    expect(load(gain).width).toBe(im.gainmap!.width);
+  });
+
+  it('Display P3 + Ultra HDR keeps both the P3 profile and the gain map', async () => {
+    const uhdr = photo(1200, 900).colourspace('scrgb').linear([4, 4, 4], [0, 0, 0]).uhdrsaveBuffer({ Q: 95 });
+    const base = load(uhdr).copy(); // base + gain map + all gain-map metadata
+    // Tag the base as Display P3 (as a Pixel/Samsung wide-gamut Ultra HDR photo would be).
+    const p3 = photo(8, 8).iccTransform('p3', { input_profile: 'srgb' });
+    base.setBlob('icc-profile-data', p3.getBlob('icc-profile-data'));
+    const src = base.uhdrsaveBuffer({ Q: 95, keep: 'icc|gainmap' });
+    expect(sniff(src).kind).toBe('jpeg');
+    const out = await run(src, S({ preset: 'auto' }));
+    expect(out.hdr).toBe(true);
+    expect(out.colour).toBe('p3');
+    const im = load(out.jpeg);
+    expect(im.getString('vips-loader')).toBe('uhdrload_buffer');
+    const desc = new TextDecoder('latin1').decode(im.getBlob('icc-profile-data')).replace(/\0/g, '');
+    expect(desc).toMatch(/P3/);
+    expect(desc).not.toMatch(/sRGB/);
+  });
+
+  it('HDR JPEG XL output gets the XMP too', async () => {
+    const jxl = photo(800, 1000).colourspace('scrgb').linear([3, 3, 3], [0, 0, 0]).jxlsaveBuffer({ Q: 95 });
+    const out = await run(jxl, S({ preset: 'portrait45' }));
+    expect(latin(out.jpeg)).toContain('hdrgm:GainMapMax');
+  });
+});

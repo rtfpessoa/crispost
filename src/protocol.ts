@@ -1,7 +1,7 @@
 import type { LayoutSettings } from './layout';
 import type { Kind } from './sniff';
 
-export type Resampler = 'magicKernelSharp2021' | 'lanczos3';
+export type Resampler = 'lanczos3' | 'mks2021';
 
 export interface ProcessSettings extends LayoutSettings {
   /** MozJPEG quality 1…100. */
@@ -10,6 +10,10 @@ export interface ProcessSettings extends LayoutSettings {
   chroma444: boolean;
   resampler: Resampler;
   background: { mode: 'color' | 'blur'; color: string };
+  /** Output Ultra HDR (gain-map JPEG) when the source is HDR. */
+  hdr: boolean;
+  /** Keep Display P3 when the source is wide-gamut (else convert to sRGB). */
+  wideColour: boolean;
 }
 
 export interface ProcessRequest {
@@ -17,6 +21,8 @@ export interface ProcessRequest {
   id: number;
   bytes: ArrayBuffer;
   kind: Kind;
+  nclx?: { primaries: number; transfer: number };
+  icc?: Uint8Array;
   settings: ProcessSettings;
 }
 
@@ -32,6 +38,8 @@ export type ProcessResponse =
       srcH: number;
       cropped: boolean;
       padded: boolean;
+      hdr: boolean;
+      colour: 'srgb' | 'p3';
       warnings: string[];
     }
   | { type: 'error'; id: number; message: string };

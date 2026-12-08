@@ -125,3 +125,10 @@ progress { width: 100%; margin-top: 0.75rem; accent-color: var(--accent); }
 
 .tips ul { margin: 0; padding-left: 1.2rem; display: grid; gap: 0.3rem; font-size: 0.9rem; }
 .card.stale { opacity: 0.55; }
+
+.badges { display: flex; gap: 0.3rem; flex-wrap: wrap; }
+.badge { font-size: 0.7rem; font-weight: 700; letter-spacing: 0.02em; padding: 0.1rem 0.45rem; border-radius: 999px; border: 1px solid currentColor; }
+.badge.hdr { color: #e8590c; background: linear-gradient(90deg, #fff4e6, #fff9db); }
+.badge.p3 { color: #0c8599; }
+@media (prefers-color-scheme: dark) { .badge.hdr { background: none; } }
+.fatal { position: fixed; left: 1rem; right: 1rem; bottom: 1rem; margin: 0; padding: 0.8rem 1rem; border-radius: var(--radius); background: var(--err); color: #fff; font-weight: 600; }
