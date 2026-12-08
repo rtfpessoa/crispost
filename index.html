@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="color-scheme" content="light dark" />
+    <title>InstaPrep — get photos Instagram-ready, privately</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <header class="top">
+      <div>
+        <h1>InstaPrep</h1>
+        <p class="tag">Resize, crop or pad photos to Instagram's exact specs at the highest quality it accepts.</p>
+      </div>
+      <p class="privacy" title="All decoding, resizing and encoding happens in your browser with WebAssembly. Nothing is uploaded.">
+        🔒 100% on-device — your photos are never uploaded
+      </p>
+    </header>
+
+    <main>
+      <section class="panel" aria-labelledby="h-files">
+        <h2 id="h-files">1 · Add photos</h2>
+        <label id="drop" class="drop" tabindex="0">
+          <input id="file" type="file" multiple accept="image/jpeg,image/png,image/webp,image/avif,image/heic,image/heif,image/gif,image/bmp,.heic,.heif,.avif,.zip,application/zip" />
+          <strong>Drop photos or a .zip here</strong>
+          <span>or click to choose · JPEG, PNG, WebP, AVIF, HEIC/HEIF, GIF, BMP · up to <span id="max-images"></span> photos</span>
+        </label>
+        <ul id="rejects" class="rejects" aria-live="polite"></ul>
+        <div class="list-head">
+          <span id="count">No photos yet</span>
+          <button id="clear" type="button" class="link" disabled>Clear all</button>
+        </div>
+        <ol id="items" class="items"></ol>
+      </section>
+
+      <section class="panel" aria-labelledby="h-format">
+        <h2 id="h-format">2 · Choose format</h2>
+        <form id="settings" autocomplete="off">
+          <fieldset class="presets" id="presets">
+            <legend>Where will you post it?</legend>
+          </fieldset>
+
+          <div class="row">
+            <fieldset class="seg">
+              <legend>Resolution</legend>
+              <label><input type="radio" name="width" value="1440" checked /> Max · 1440 px wide</label>
+              <label><input type="radio" name="width" value="1080" /> Standard · 1080 px</label>
+            </fieldset>
+            <p class="note" id="width-note"></p>
+          </div>
+
+          <div class="row">
+            <fieldset class="seg">
+              <legend>If the shape doesn't match</legend>
+              <label><input type="radio" name="fit" value="pad" checked /> Pad (no cropping)</label>
+              <label><input type="radio" name="fit" value="crop" /> Crop</label>
+            </fieldset>
+            <fieldset class="seg">
+              <legend>Position</legend>
+              <label><input type="radio" name="anchor" value="start" /> Top / left</label>
+              <label><input type="radio" name="anchor" value="center" checked /> Center</label>
+              <label><input type="radio" name="anchor" value="end" /> Bottom / right</label>
+            </fieldset>
+          </div>
+
+          <div class="row" id="bg-row">
+            <fieldset class="seg">
+              <legend>Padding colour</legend>
+              <label><input type="radio" name="bg" value="#ffffff" checked /> White</label>
+              <label><input type="radio" name="bg" value="#000000" /> Black</label>
+              <label><input type="radio" name="bg" value="custom" /> Custom <input type="color" id="bg-color" value="#f4efe6" aria-label="Custom padding colour" /></label>
+              <label><input type="radio" name="bg" value="blur" /> Blurred photo</label>
+            </fieldset>
+            <label class="range">Extra border <output id="border-out">0%</output>
+              <input type="range" id="border" min="0" max="15" step="1" value="0" />
+            </label>
+          </div>
+
+          <div class="row">
+            <label class="check"><input type="checkbox" id="carousel" /> Carousel: give every photo the first photo's shape <small>(Instagram crops all slides to the first one)</small></label>
+            <label class="check"><input type="checkbox" id="numbered" checked /> Number files in upload order</label>
+          </div>
+
+          <details class="advanced">
+            <summary>Advanced quality settings</summary>
+            <div class="row">
+              <label class="range">JPEG quality <output id="q-out">92</output>
+                <input type="range" id="quality" min="75" max="100" step="1" value="92" />
+              </label>
+              <label class="check"><input type="checkbox" id="chroma" checked /> Full colour resolution (4:4:4 chroma)</label>
+              <label class="check"><input type="checkbox" id="noup" checked /> Never upscale small photos (feed)</label>
+              <label class="select">Resampling
+                <select id="resampler">
+                  <option value="magicKernelSharp2021" selected>Magic Kernel Sharp 2021 (what Instagram uses)</option>
+                  <option value="lanczos3">Lanczos3 (linear light)</option>
+                </select>
+              </label>
+            </div>
+          </details>
+        </form>
+      </section>
+
+      <section class="panel" aria-labelledby="h-out">
+        <div class="out-head">
+          <h2 id="h-out">3 · Convert &amp; download</h2>
+          <div class="actions">
+            <button id="process" type="button" class="primary" disabled>Convert</button>
+            <button id="download-all" type="button" disabled>Download all (.zip)</button>
+            <label class="check"><input type="checkbox" id="overlays" checked /> Show Instagram overlays</label>
+          </div>
+        </div>
+        <progress id="progress" max="1" value="0" hidden></progress>
+        <div id="results" class="results" aria-live="polite"></div>
+      </section>
+
+      <section class="panel tips" aria-labelledby="h-tips">
+        <h2 id="h-tips">Upload tips</h2>
+        <ul>
+          <li>In the Instagram app turn on <em>Settings → Media quality → Upload at highest quality</em>.</li>
+          <li>Upload from the phone app or instagram.com directly — sending files through messengers or cloud "optimised" sync recompresses them first.</li>
+          <li>Carousels hold up to 20 photos and every slide takes the first slide's shape.</li>
+          <li>The profile grid shows a centred 3:4 crop of every post; Stories/Reels UI covers roughly the top 14% and bottom 35%.</li>
+          <li>Ads, boosted posts and most scheduling tools (Meta API) still require 4:5 … 1.91:1 — use 4:5 rather than 3:4 there.</li>
+        </ul>
+      </section>
+    </main>
+    <footer>Output: MozJPEG progressive JPEG · sRGB · no metadata (location &amp; camera data are removed).</footer>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
