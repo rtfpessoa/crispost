@@ -54,7 +54,7 @@ svg .fill { fill: currentColor; stroke: none; }
   border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
 }
 .brand { display: inline-flex; align-items: center; gap: 0.55rem; color: var(--ink); text-decoration: none; font-weight: 800; font-size: 1.15rem; letter-spacing: -0.02em; }
-.brand .logo { width: 30px; height: 30px; stroke: none; }
+.brand .logo { width: 34px; height: 34px; stroke: none; }
 .pill {
   display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.8rem; font-weight: 600;
   padding: 0.3rem 0.7rem; border-radius: 999px; background: color-mix(in srgb, var(--ok) 12%, transparent); color: var(--ok);

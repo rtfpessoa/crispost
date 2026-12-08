@@ -1,6 +1,13 @@
-# Crispost
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg" />
+    <img src="docs/logo-light.svg" width="112" height="112" alt="Crispost logo: a mountain peak breaking out of the top of a tall photo frame" />
+  </picture>
+</p>
 
-**Live:** https://crispost.rtfpessoa.xyz/
+<h1 align="center">Crispost</h1>
+
+<p align="center"><b>Instagram-ready photos, without the blur.</b><br /><a href="https://crispost.rtfpessoa.xyz/">crispost.rtfpessoa.xyz</a></p>
 
 Get photos ready for Instagram at the highest quality it accepts. Everything runs **in the browser**: photos are never uploaded, and there is no server to attack.
 
