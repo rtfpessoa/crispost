@@ -7,6 +7,9 @@ import { DEFAULT_PRESET, PRESETS, getPreset, type PresetId } from './presets';
 import type { ProcessRequest, ProcessResponse, ProcessSettings, Resampler } from './protocol';
 import { IMAGE_KINDS, sniff, type Kind } from './sniff';
 import { safeUnzip, type ZipBudget } from './zip';
+import { deleteDraft, draftsAvailable, listDrafts, loadDraft, newDraftId, saveDraft, type Draft } from './drafts';
+import { playStories } from './player';
+import { detectPlatform, steps, type PostType } from './post-help';
 
 // ---------------------------------------------------------------------------
 // Tiny DOM helpers. All user-controlled text goes through textContent — never innerHTML.
@@ -110,7 +113,8 @@ const getPool = () => (pool ??= new Pool(poolSize));
 interface Result {
   blob: Blob;
   url: string;
-  name: string;
+  name: string; // export name, recomputed from `stem` and the item's position (renameResults)
+  stem: string;
   width: number;
   height: number;
   quality: number;
@@ -133,11 +137,12 @@ interface Item {
 let items: Item[] = [];
 let nextId = 1;
 let busy = false;
+let currentDraft: string | null = null; // draft these items were opened from / last saved to
+let storyStep = 0; // Android step-by-step Story sharing: next one to share
 
 // ---------------------------------------------------------------------------
 // Settings UI
 
-type PostType = 'story' | 'reel' | 'post' | 'carousel';
 const POST_TYPES: readonly PostType[] = ['story', 'reel', 'post', 'carousel'];
 const FULL_SCREEN = (t: PostType) => t === 'story' || t === 'reel';
 
@@ -235,6 +240,7 @@ function syncSettingsUI() {
     for (const el of Array.from(document.querySelectorAll('.card'))) el.classList.add('stale');
   }
   renderDock();
+  renderPostHelp();
 }
 
 // ---------------------------------------------------------------------------
@@ -258,6 +264,17 @@ async function share(files: File[]): Promise<boolean> {
     return true;
   } catch (e) {
     return (e as DOMException)?.name === 'AbortError';
+  }
+}
+
+/** One file through the share sheet; tells "shared" from "closed without sharing". */
+async function shareOne(file: File): Promise<'done' | 'cancel' | 'unsupported'> {
+  if (!canShare([file])) return 'unsupported';
+  try {
+    await navigator.share({ files: [file] });
+    return 'done';
+  } catch (e) {
+    return (e as DOMException)?.name === 'AbortError' ? 'cancel' : 'unsupported';
   }
 }
 
@@ -348,11 +365,22 @@ function renderItems() {
         renderItems();
         renderResults();
       });
+      const idx = items.indexOf(it);
+      const nm = safeBaseName(it.name);
+      const move = (d: number, label: string, glyph: string) => {
+        const b = h('button', { type: 'button', class: 'mv', 'aria-label': `Move ${nm} ${label}`, title: `Move ${label}`, text: glyph });
+        b.disabled = busy || idx + d < 0 || idx + d >= items.length;
+        b.addEventListener('click', () => moveItem(it, d));
+        return b;
+      };
       return h(
         'li',
         {},
+        h('span', { class: 'ord', text: String(idx + 1) }),
         h('span', { class: 'nm', title: it.name, text: it.name.split(/[\\/]/).pop() ?? it.name }),
         h('span', { class: 'dim', text: `${it.width}×${it.height}` }),
+        items.length > 1 && move(-1, 'earlier', '↑'),
+        items.length > 1 && move(1, 'later', '↓'),
         btn,
       );
     }),
@@ -363,6 +391,34 @@ function renderItems() {
   $('count').textContent = countText;
   $<HTMLButtonElement>('clear').disabled = n === 0 || busy;
   renderDock();
+}
+
+/** Change the order. Finished photos keep their pixels; only their numbers change. */
+function moveItem(it: Item, d: number) {
+  const i = items.indexOf(it);
+  const j = i + d;
+  if (busy || i < 0 || j < 0 || j >= items.length) return;
+  [items[i], items[j]] = [items[j], items[i]];
+  // A carousel in "keep ratio" mode takes its shape from the first photo: a new first photo
+  // means converting again.
+  const s = readSettings();
+  if (s.carousel && s.preset === 'auto' && (i === 0 || j === 0) && items.some((x) => x.result)) {
+    stale = true;
+  }
+  storyStep = 0;
+  renameResults();
+  renderItems();
+  renderResults();
+}
+
+/** Export names follow the current order: 01_…, 02_… */
+function renameResults() {
+  const s = readSettings();
+  const namer = uniqueNamer();
+  const pad = Math.max(2, String(items.length).length);
+  items.forEach((it, i) => {
+    if (it.result) it.result.name = namer(`${s.numbered ? `${String(i + 1).padStart(pad, '0')}_` : ''}${it.result.stem}.jpg`);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -376,7 +432,6 @@ async function processAll() {
   const preset = getPreset(s.preset);
   const slug = readType() === 'reel' ? 'reel-cover-9x16' : preset.slug;
   stale = false;
-  const namer = uniqueNamer();
   const progress = $<HTMLProgressElement>('progress');
   progress.hidden = false;
   progress.max = items.length;
@@ -392,9 +447,8 @@ async function processAll() {
   const settings: ProcessSettings = { ...s };
   delete (settings as Partial<typeof s>).numbered;
   delete (settings as Partial<typeof s>).carousel;
-  const pad = String(items.length).length < 2 ? 2 : String(items.length).length;
 
-  const runOne = async (it: Item, index: number, extra: Partial<ProcessSettings> = {}) => {
+  const runOne = async (it: Item, _index: number, extra: Partial<ProcessSettings> = {}) => {
     const req: ProcessRequest = {
       type: 'process',
       id: it.id,
@@ -404,13 +458,13 @@ async function processAll() {
     };
     const res = await getPool().run(req);
     if (res.type === 'done') {
-      const prefix = s.numbered ? `${String(index + 1).padStart(pad, '0')}_` : '';
-      const name = namer(`${prefix}${safeBaseName(it.name)}_${slug}_${res.width}x${res.height}.jpg`);
+      const stem = `${safeBaseName(it.name)}_${slug}_${res.width}x${res.height}`;
       const blob = new Blob([res.jpeg], { type: 'image/jpeg' });
       it.result = {
         blob,
         url: URL.createObjectURL(blob),
-        name,
+        name: `${stem}.jpg`,
+        stem,
         width: res.width,
         height: res.height,
         quality: res.quality,
@@ -432,6 +486,7 @@ async function processAll() {
       const { it, i } = queue.shift()!;
       const r = await runOne(it, i);
       progress.value++;
+      renameResults();
       renderResults();
       renderDock();
       if (r) {
@@ -446,6 +501,7 @@ async function processAll() {
       for (let job = queue.shift(); job; job = queue.shift()) {
         await runOne(job.it, job.i, forced);
         progress.value++;
+        renameResults();
         renderResults();
         renderDock();
       }
@@ -454,6 +510,8 @@ async function processAll() {
 
   progress.hidden = true;
   busy = false;
+  storyStep = 0;
+  renameResults();
   renderItems();
   renderResults();
   $('out').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -496,6 +554,8 @@ function renderResults() {
   const root = $('results');
   root.classList.toggle('overlays', $<HTMLInputElement>('overlays').checked);
   const isStory = !!getPreset(readSettings().preset).fixed;
+  const type = readType();
+  const ordered = (type === 'story' || type === 'carousel') && items.length > 1;
   const cards = items
     .filter((it) => it.result || it.error || busy)
     .map((it) => {
@@ -505,9 +565,15 @@ function renderResults() {
         const frame = h('div', { class: 'frame' }, img);
         frame.style.aspectRatio = `${r.width} / ${r.height}`;
         overlays(frame, r.width, r.height, isStory && r.width / r.height < 0.6);
+        if (ordered) frame.append(h('span', { class: 'seq', text: String(items.indexOf(it) + 1), 'aria-label': `Number ${items.indexOf(it) + 1}` }));
+        if (type === 'story') {
+          const play = h('button', { type: 'button', class: 'play-at', 'aria-label': `Preview from Story ${items.indexOf(it) + 1}` });
+          play.addEventListener('click', () => preview(it));
+          frame.append(play);
+        }
         return h(
           'figure',
-          { class: 'card' },
+          { class: stale ? 'card stale' : 'card' },
           frame,
           h('span', { class: 'nm', text: r.name }),
           h('span', { class: 'meta', title: `JPEG quality ${r.quality}` }, h('span', { text: `${r.width}×${r.height}` }), h('span', { text: fmtBytes(r.blob.size) })),
@@ -532,6 +598,231 @@ function renderResults() {
   root.replaceChildren(...cards);
   $('out').hidden = cards.length === 0;
   $<HTMLButtonElement>('download-all').disabled = busy || !items.some((i) => i.result);
+  $<HTMLButtonElement>('save-draft').disabled = busy || items.length === 0;
+  renderPostHelp();
+}
+
+// ---------------------------------------------------------------------------
+// Posting: Story preview, step-by-step sharing and instructions
+
+const finished = () => items.filter((i) => i.result);
+
+function preview(from?: Item) {
+  const done = finished();
+  playStories(
+    done.map((i, k) => ({ url: i.result!.url, alt: `Story ${k + 1} of ${done.length}` })),
+    from ? Math.max(0, done.indexOf(from)) : 0,
+  );
+}
+
+/** "**bold**" markers → <b> elements, everything else as text. */
+function richText(line: string): HTMLElement {
+  const li = h('li');
+  line.split(/\*\*(.+?)\*\*/g).forEach((part, k) => li.append(k % 2 ? h('b', { text: part }) : part));
+  return li;
+}
+
+function renderPostHelp() {
+  const box = $('post-help');
+  const done = finished();
+  const type = readType();
+  box.hidden = busy || stale || done.length === 0;
+  if (box.hidden) return;
+  const platform = detectPlatform();
+  const n = done.length;
+  $('post-title').textContent =
+    type === 'story' ? (n === 1 ? 'Post your Story' : `Post your ${n} Stories`) : type === 'reel' ? 'Use it as your Reel cover' : 'Post it on Instagram';
+  $('preview-stories').hidden = type !== 'story';
+  const step = $<HTMLButtonElement>('share-step');
+  step.hidden = !(type === 'story' && platform === 'android' && canShare(asFiles([done[0].result!])));
+  if (storyStep >= n) {
+    step.textContent = n === 1 ? 'Story shared ✓ · share again' : `All ${n} shared ✓ · start again`;
+  } else step.textContent = `Share story ${storyStep + 1} of ${n}`;
+  $('post-steps').replaceChildren(...steps(type, n, platform).map(richText));
+}
+
+async function shareNextStory() {
+  const done = finished();
+  if (!done.length) return;
+  if (storyStep >= done.length) storyStep = 0;
+  const r = done[storyStep].result!;
+  const outcome = await shareOne(new File([r.blob], r.name, { type: 'image/jpeg' }));
+  if (outcome === 'done') storyStep++;
+  renderPostHelp();
+}
+
+// ---------------------------------------------------------------------------
+// Drafts (IndexedDB, this device only)
+
+/** The form's choices, for a draft. File input excluded. */
+function formState(): Record<string, string | boolean> {
+  const out: Record<string, string | boolean> = {};
+  for (const el of Array.from($<HTMLFormElement>('settings').elements)) {
+    if (el instanceof HTMLInputElement) {
+      if (el.type === 'file') continue;
+      if (el.type === 'radio') {
+        if (el.checked) out[`r:${el.name}`] = el.value;
+      } else if (el.type === 'checkbox') {
+        if (el.id) out[`c:${el.id}`] = el.checked;
+      } else if (el.id) out[`v:${el.id}`] = el.value;
+    } else if (el instanceof HTMLSelectElement && el.id) out[`v:${el.id}`] = el.value;
+  }
+  return out;
+}
+
+function applyFormState(st: Record<string, string | boolean>) {
+  const form = $<HTMLFormElement>('settings');
+  for (const [k, v] of Object.entries(st)) {
+    const key = k.slice(2);
+    if (k.startsWith('r:')) {
+      for (const el of Array.from(form.elements)) {
+        if (el instanceof HTMLInputElement && el.type === 'radio' && el.name === key && el.value === String(v)) el.checked = true;
+      }
+    } else {
+      const el = form.elements.namedItem(key) ?? document.getElementById(key);
+      if (!(el instanceof HTMLInputElement || el instanceof HTMLSelectElement) || !form.contains(el)) continue;
+      if (k.startsWith('c:') && el instanceof HTMLInputElement && el.type === 'checkbox') el.checked = v === true;
+      else if (k.startsWith('v:') && !(el instanceof HTMLInputElement && (el.type === 'file' || el.type === 'checkbox' || el.type === 'radio'))) el.value = String(v);
+    }
+  }
+}
+
+const draftStatus = (t: string) => ($('draft-status').textContent = t);
+
+async function saveCurrentDraft() {
+  if (busy || !items.length) return;
+  const id = currentDraft ?? newDraftId();
+  draftStatus('Saving…');
+  try {
+    const d: Draft = {
+      id,
+      saved: Date.now(),
+      type: readType(),
+      settings: formState(),
+      items: await Promise.all(
+        items.map(async (it) => ({
+          name: it.name,
+          kind: it.kind,
+          bytes: it.bytes.slice().buffer as ArrayBuffer,
+          width: it.width,
+          height: it.height,
+          result:
+            it.result && !stale
+              ? {
+                  jpeg: await it.result.blob.arrayBuffer(),
+                  stem: it.result.stem,
+                  width: it.result.width,
+                  height: it.result.height,
+                  quality: it.result.quality,
+                  hdr: it.result.hdr,
+                  colour: it.result.colour,
+                  warnings: it.result.warnings,
+                }
+              : undefined,
+        })),
+      ),
+    };
+    await saveDraft(d);
+    currentDraft = id;
+    draftStatus('Draft saved on this device ✓');
+  } catch (e) {
+    const quota = (e as DOMException)?.name === 'QuotaExceededError';
+    draftStatus(quota ? 'Not enough browser storage for this draft. Delete an old draft or use fewer photos.' : 'Couldn’t save the draft (private browsing blocks storage in some browsers).');
+  }
+  void renderDrafts();
+}
+
+let draftThumbs: string[] = [];
+async function renderDrafts() {
+  const box = $('drafts');
+  if (!draftsAvailable()) return;
+  let list: Awaited<ReturnType<typeof listDrafts>> = [];
+  try {
+    list = await listDrafts();
+  } catch {
+    box.hidden = true;
+    return;
+  }
+  for (const u of draftThumbs) URL.revokeObjectURL(u);
+  draftThumbs = [];
+  box.hidden = list.length === 0;
+  const names: Record<string, [string, string]> = { story: ['Story', 'Stories'], reel: ['Reel cover', 'Reel covers'], post: ['post photo', 'post photos'], carousel: ['carousel slide', 'carousel slides'] };
+  $('draft-list').replaceChildren(
+    ...list.map((d) => {
+      const [one, many] = names[d.type] ?? ['photo', 'photos'];
+      const when = new Date(d.saved).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+      const thumb = h('span', { class: 'thumb' });
+      if (d.thumb) {
+        const u = URL.createObjectURL(new Blob([d.thumb], { type: 'image/jpeg' }));
+        draftThumbs.push(u);
+        thumb.append(h('img', { src: u, alt: '' }));
+      }
+      const open = h('button', { type: 'button', class: 'ghost', text: 'Open' });
+      open.addEventListener('click', () => void openDraft(d.id));
+      const del = h('button', { type: 'button', class: 'link danger', text: 'Delete' });
+      del.addEventListener('click', async () => {
+        if (!confirm('Delete this draft from this device?')) return;
+        await deleteDraft(d.id).catch(() => undefined);
+        if (currentDraft === d.id) currentDraft = null;
+        void renderDrafts();
+      });
+      return h(
+        'li',
+        {},
+        thumb,
+        h('span', { class: 'what' }, h('b', { text: `${d.count} ${d.count === 1 ? one : many}` }), h('small', { text: `${when} · ${fmtBytes(d.bytes)}` })),
+        open,
+        del,
+      );
+    }),
+  );
+}
+
+async function openDraft(id: string) {
+  if (busy) return;
+  if (items.length && currentDraft !== id && !confirm('Replace the photos you have now with this draft?')) return;
+  const d = await loadDraft(id).catch(() => undefined);
+  if (!d) {
+    void renderDrafts();
+    return;
+  }
+  for (const it of items) if (it.result) URL.revokeObjectURL(it.result.url);
+  items = [];
+  $('rejects').replaceChildren();
+  applyFormState(d.settings ?? {});
+  syncSettingsUI();
+  for (const di of d.items ?? []) {
+    if (!(di.bytes instanceof ArrayBuffer)) continue;
+    const bytes = new Uint8Array(di.bytes);
+    const sn = sniff(bytes); // stored bytes are re-checked like any other input
+    if (!IMAGE_KINDS.includes(sn.kind) || !sn.width || !sn.height || items.length >= LIMITS.maxImages) continue;
+    const it: Item = { id: nextId++, name: String(di.name ?? 'image'), kind: sn.kind, bytes, width: sn.width, height: sn.height };
+    const r = di.result;
+    if (r && r.jpeg instanceof ArrayBuffer && sniff(new Uint8Array(r.jpeg)).kind === 'jpeg') {
+      const blob = new Blob([r.jpeg], { type: 'image/jpeg' });
+      it.result = {
+        blob,
+        url: URL.createObjectURL(blob),
+        stem: String(r.stem).replace(/[^\p{L}\p{N} ._-]+/gu, '_').slice(0, 160) || 'image',
+        name: '',
+        width: Number(r.width) || 0,
+        height: Number(r.height) || 0,
+        quality: Number(r.quality) || 0,
+        hdr: r.hdr === true,
+        colour: r.colour === 'p3' ? 'p3' : 'srgb',
+        warnings: Array.isArray(r.warnings) ? r.warnings.map(String) : [],
+      };
+    }
+    items.push(it);
+  }
+  currentDraft = id;
+  stale = false;
+  storyStep = 0;
+  renameResults();
+  renderItems();
+  renderResults();
+  draftStatus('');
+  (items.some((i) => i.result) ? $('out') : $('h-files')).scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 function saveButton(r: Result): HTMLElement | null {
@@ -656,11 +947,18 @@ async function init() {
   $('save-all').addEventListener('click', () => void saveAll());
   $('download-all').addEventListener('click', downloadAll);
   $('overlays').addEventListener('change', renderResults);
+  $('preview-stories').addEventListener('click', () => preview());
+  $('share-step').addEventListener('click', () => void shareNextStory());
+  $('save-draft').addEventListener('click', () => void saveCurrentDraft());
+  void renderDrafts();
   $('clear').addEventListener('click', () => {
     if (busy) return;
     for (const it of items) if (it.result) URL.revokeObjectURL(it.result.url);
     items = [];
     stale = false;
+    currentDraft = null;
+    storyStep = 0;
+    draftStatus('');
     $('rejects').replaceChildren();
     renderItems();
     renderResults();

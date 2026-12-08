@@ -25,6 +25,11 @@ Get photos ready for Instagram at the highest quality it accepts. Everything run
   - Either mode can add an optional uniform border.
 - Carousel gives every slide the first slide's shape and size. Instagram crops to the first slide anyway, so you choose the shape instead of Instagram.
 - Previews show overlays for the 3:4 profile-grid crop and the Story/Reel UI safe zones.
+- **Stories in sequence**:
+  - Put photos in order with ↑ ↓. File names (`01_…`, `02_…`) follow the order, and reordering doesn't re-convert.
+  - **Preview** plays them full screen the way Instagram does: progress bars, 5 s each, tap to skip, hold to pause, with Instagram's top and bottom bars drawn in.
+  - **Post your Stories** gives the exact taps for your phone. On iPhone: save them all, then multi-select them in order in Instagram's Story picker, 10 at a time, and choose *Separate*. On Android: **Share story 1 of N** sends them one by one to Instagram → Stories.
+- **Drafts**: *Save draft* keeps the originals, the finished photos, their order and your settings in this browser (IndexedDB) to post later. Nothing is uploaded; drafts stay until you delete them, or until the browser clears unused site data (Safari: after about 7 days).
 
 Requires **Node.js 20.19+ or 22.12+**.
 
@@ -203,11 +208,30 @@ require-trusted-types-for 'script'; trusted-types crispost-worker default; upgra
     - a zip with traversal names, HTML in a file name and a nested zip
   - `make-hdr-fixtures.mjs` adds Ultra HDR, SDR/HDR JPEG XL and Display P3 fixtures.
   - `make-apple-hdr-heic.py` builds iPhone-style HDR HEICs (aux gain map, MakerNote or XMP headroom, rotated primary) and a 10-bit PQ BT.2020 HEIC, using libheif through ctypes.
+  - `stories.cjs` checks the Stories flow:
+    - order and renumbering
+    - the preview player
+    - posting steps on iPhone, and step-by-step sharing on Android
+    - drafts: save, reload, open, delete
   - `smoke.cjs` and `modes.cjs` drive the production build in Chromium under the real CSP (`APP_URL` picks the server, e.g. a GitHub-Pages-style headerless server, where `sw.js` supplies the headers). They check:
     - output dimensions, progressive encoding and 4:4:4 sampling
     - no EXIF, and an ICC profile only where expected
     - Ultra HDR structure (MPF + `hdrgm`)
     - that nothing logs a CSP violation or console error
+
+## Posting to Instagram
+
+Crispost prepares the photos and hands them to the phone's share sheet. It doesn't publish to Instagram itself, because a web page can't do that without giving up what the app is for:
+
+- **Meta's Content Publishing API** can publish feed posts, carousels and Stories, but:
+  - It only works for Business and Creator accounts, through a Meta app that has passed App Review.
+  - It needs a server, because logging in uses a secret that can't live in a web page.
+  - It only accepts photos at a public URL ("we will cURL the image… so the image must be on a public server"), so every photo would have to be uploaded.
+  - It accepts plain JPEG only ("extended JPEG formats such as MPO… are not supported", which rules out Ultra HDR) and converts to sRGB, so HDR and Display P3 are lost.
+- **Instagram's "share to Stories" intents** (`ADD_TO_STORY`, `instagram-stories://`) are for installed phone apps, not web pages. They also take one image at a time.
+- **Unofficial APIs** need your password and break Instagram's terms.
+
+So the reliable route is the one Instagram's own app offers: save the photos, then multi-select them in the Story picker (or share them one by one on Android). An optional "publish via API" mode for professional accounts could be added later as an opt-in. It would need a small server (for example a Cloudflare Worker), temporary hosting of each photo, and a Meta app. Stories would lose little, because Stories show the SDR version anyway.
 
 ## How it compares (Dec 2026)
 
@@ -255,12 +279,15 @@ Where the others do better:
 - The anti-ringing clamp adds ~2 s per 48 MP photo.
 - Opening the app from a phone on your LAN (`http://192.168.x.x`) won't work: cross-origin isolation needs `localhost` or HTTPS. Deploy it, or use an HTTPS tunnel.
 - Possible additions:
+  - Opt-in direct publishing through Meta's API for professional accounts (see *Posting to Instagram*)
   - "Split panorama into carousel" (seamless swipe)
   - A per-photo manual crop/focal point
   - A PWA/offline install
 
 ## Sources
 
+- Meta: [Sharing to Stories](https://developers.facebook.com/docs/instagram-platform/sharing-to-stories) (phone-app intents)
+- [web.dev: Share files](https://web.dev/articles/files/share-files) (Web Share API with files)
 - Meta: [IG User Media reference](https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media), [Content Publishing](https://developers.facebook.com/docs/instagram-platform/content-publishing/)
 - [Instagram's early adoption of Ultra HDR](https://android-developers.googleblog.com/2024/08/instagrams-early-adoption-of-ultra-hdr-transforms-user-experience.html) (Android Developers blog, 2024)
 - [Bringing wide color to Instagram](https://instagram-engineering.com/bringing-wide-color-to-instagram-5a5481802d7d) (Instagram Engineering, 2017)

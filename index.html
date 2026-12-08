@@ -32,6 +32,12 @@
         <p>Exact sizes for Stories, Reels and posts at the highest quality Instagram accepts — HDR and wide colour included. Your photos never leave your device.</p>
       </section>
 
+      <section class="card-panel drafts" id="drafts" aria-labelledby="h-drafts" hidden>
+        <h2 id="h-drafts">Drafts</h2>
+        <ul id="draft-list" class="draft-list"></ul>
+        <p class="note">Kept only in this browser on this device, until you delete them. Browsers may clear site data you haven't used for a while (Safari: after about 7 days).</p>
+      </section>
+
       <form id="settings" autocomplete="off">
         <section class="card-panel" aria-labelledby="h-type">
           <h2 id="h-type"><span class="step">1</span> What are you posting?</h2>
@@ -161,10 +167,24 @@
           <h2 id="h-out"><span class="step">3</span> Your photos</h2>
           <div class="actions">
             <label class="switch mini"><input type="checkbox" id="overlays" /><span><b>Safe zones</b></span></label>
+            <button id="save-draft" type="button" class="ghost" disabled>Save draft</button>
             <button id="download-all" type="button" class="ghost" disabled>Download .zip</button>
           </div>
         </div>
+        <p id="draft-status" class="note draft-status" aria-live="polite"></p>
+        <div id="post-help" class="post-help" hidden>
+          <div class="post-head">
+            <h3 id="post-title">Post it on Instagram</h3>
+            <button id="preview-stories" type="button" class="ghost" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10-6.5z" class="fill" /></svg>
+              Preview
+            </button>
+          </div>
+          <button id="share-step" type="button" class="primary share-step" hidden>Share story 1 of 1</button>
+          <ol id="post-steps" class="post-steps"></ol>
+        </div>
         <div id="results" class="results" aria-live="polite"></div>
+
       </section>
 
       <details class="card-panel tips">
