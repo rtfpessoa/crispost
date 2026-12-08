@@ -2,7 +2,7 @@ import Vips from 'wasm-vips';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { decodeHeic } from '../src/heic';
-import { configureVips, fullRange16, runPipeline, type Vips as VipsT } from '../src/pipeline';
+import { configureVips, fullRange16, metaNumbers, runPipeline, type Vips as VipsT } from '../src/pipeline';
 import type { ProcessSettings } from '../src/protocol';
 import { sniff } from '../src/sniff';
 
@@ -98,6 +98,17 @@ describe('pipeline (libvips)', () => {
     const rgba = photo(300, 300).bandjoin(vips.Image.black(300, 300).cast('uchar')); // fully transparent
     const out = await run(rgba.pngsaveBuffer(), S({ preset: 'square', width: 320, background: { mode: 'color', color: '#000000' } }));
     expect(load(out.jpeg).avg()).toBeLessThan(2);
+  });
+
+  it('reads gain-map metadata by its real type (wasm-vips getArrayDouble returns garbage for scalars)', () => {
+    const uhdr = photo(400, 200).colourspace('scrgb').linear([4, 4, 4], [0, 0, 0]).uhdrsaveBuffer({ Q: 90 });
+    const im = load(uhdr);
+    expect(metaNumbers(im, 'gainmap-scale-factor')).toEqual([2]); // an int, read as an int
+    expect(metaNumbers(im, 'gainmap-max-content-boost')).toHaveLength(3); // a double array
+    const cap = metaNumbers(im, 'gainmap-hdr-capacity-max');
+    expect(cap).toHaveLength(1);
+    expect(cap![0]).toBeGreaterThan(1);
+    expect(metaNumbers(im, 'gainmap-no-such-field')).toBeUndefined();
   });
 
   it('carries an Ultra HDR gain map through crop + resize', async () => {
@@ -199,7 +210,7 @@ describe('framing (Adjust: zoom & position)', () => {
   const px = (im: ReturnType<typeof load>, x: number, y: number) => im.getpoint(x, y).map((v) => Math.round(v));
 
   it('between fit and fill: sides cropped where x says, photo placed where y says', async () => {
-    const src = photo(4000, 1000).jpegsaveBuffer({ Q: 95 }); // red rises left → right
+    const src = photo(2000, 500).jpegsaveBuffer({ Q: 95 }); // red rises left → right
     const at = async (x: number, y: number) => load((await run(src, S({ preset: 'portrait45', frame: { zoom: 0.5, x, y } }))).jpeg);
     const left = await at(0, 1);
     expect([left.width, left.height]).toEqual([1080, 1350]);
@@ -221,7 +232,7 @@ describe('framing (Adjust: zoom & position)', () => {
   });
 
   it('Ultra HDR gain map follows a mixed crop + pad', async () => {
-    const hdr = photo(4000, 1000).colourspace('scrgb').linear([4, 4, 4], [0, 0, 0]);
+    const hdr = photo(2000, 500).colourspace('scrgb').linear([4, 4, 4], [0, 0, 0]);
     const out = await run(hdr.uhdrsaveBuffer({ Q: 95 }), S({ preset: 'portrait45', frame: { zoom: 0.5, x: 0.2, y: 1 } }));
     expect(out.hdr).toBe(true);
     const im = load(out.jpeg);
@@ -233,22 +244,22 @@ describe('framing (Adjust: zoom & position)', () => {
   });
 
   it('blurred background around a framed photo', async () => {
-    const out = await run(photo(4000, 1000).jpegsaveBuffer({ Q: 95 }), S({ preset: 'story', background: { mode: 'blur', color: '#ffffff' }, frame: { zoom: 0.4, x: 0.5, y: 0 } }));
+    const out = await run(photo(2000, 500).jpegsaveBuffer({ Q: 95 }), S({ preset: 'story', background: { mode: 'blur', color: '#ffffff' }, frame: { zoom: 0.4, x: 0.5, y: 0 } }));
     const im = load(out.jpeg);
     expect([im.width, im.height]).toEqual([1080, 1920]);
     expect(im.crop(0, 1700, 1080, 200).deviate()).toBeGreaterThan(2); // blurred photo below, not flat
   });
 
   it('preview mode: whole photo, upright, small, full size reported', async () => {
-    const src = photo(3000, 2000).jpegsaveBuffer({ Q: 90 });
+    const src = photo(1500, 1000).jpegsaveBuffer({ Q: 90 });
     const im0 = load(src).copy();
     im0.setInt('orientation', 6);
     const rotated = im0.jpegsaveBuffer({ Q: 90, keep: 'exif' });
     const out = await run(rotated, S({ preset: 'square', fit: 'crop', hdr: false, wideColour: false, quality: 85, preview: 800 }));
-    expect([out.srcW, out.srcH]).toEqual([2000, 3000]);
+    expect([out.srcW, out.srcH]).toEqual([1000, 1500]);
     expect([out.width, out.height]).toEqual([533, 800]);
     expect(out.colour).toBe('srgb');
-    const hdrSrc = photo(2000, 1000).colourspace('scrgb').linear([4, 4, 4], [0, 0, 0]).uhdrsaveBuffer({ Q: 95 });
+    const hdrSrc = photo(1000, 500).colourspace('scrgb').linear([4, 4, 4], [0, 0, 0]).uhdrsaveBuffer({ Q: 95 });
     const p = await run(hdrSrc, S({ hdr: false, wideColour: false, preview: 400 }));
     expect([p.width, p.height, p.hdr]).toEqual([400, 200, false]);
   });

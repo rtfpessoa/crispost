@@ -151,16 +151,48 @@ function p3Icc(vips: Vips): Uint8Array {
   return p3IccCache;
 }
 
-/** Gain-map pixel value meaning "no boost" (HDR == SDR), per channel (Ultra HDR spec §gain map encoding). */
+/**
+ * Metadata field types, by GType. wasm-vips' getArrayDouble() on a field that is missing or not a
+ * double array doesn't throw: it returns whatever is in uninitialised memory (usually plausible,
+ * sometimes not). So every gain-map field is read by its actual type.
+ */
+let metaTypes: { arrayDouble: number; double: number; int: number } | undefined;
+function metaType(img: VImage, name: string): 'arrayDouble' | 'double' | 'int' | undefined {
+  if (!metaTypes) {
+    const t = img.copy();
+    try {
+      t.setArrayDouble('crispost-probe-a', [1, 2]);
+      t.setDouble('crispost-probe-d', 1);
+      t.setInt('crispost-probe-i', 1);
+      metaTypes = { arrayDouble: t.getTypeof('crispost-probe-a'), double: t.getTypeof('crispost-probe-d'), int: t.getTypeof('crispost-probe-i') };
+    } finally {
+      t.delete();
+    }
+  }
+  const g = img.getTypeof(name);
+  if (!g) return undefined;
+  return g === metaTypes.arrayDouble ? 'arrayDouble' : g === metaTypes.double ? 'double' : g === metaTypes.int ? 'int' : undefined;
+}
+
+/** A numeric metadata field as numbers (an array field, or one double / int), or undefined. */
+export function metaNumbers(img: VImage, name: string): number[] | undefined {
+  switch (metaType(img, name)) {
+    case 'arrayDouble':
+      return Array.from(img.getArrayDouble(name));
+    case 'double':
+      return [img.getDouble(name)];
+    case 'int':
+      return [img.getInt(name)];
+    default:
+      return undefined;
+  }
+}
+
 /** Gain-map value that leaves pixels of linear luminance `y` unchanged (HDR = SDR) — used for padding. */
 function neutralGain(img: VImage, bands: number, y = 0.5): number[] {
   const arr = (name: string, def: number): number[] => {
-    try {
-      const v = img.getArrayDouble(name);
-      return v.length ? v : [def];
-    } catch {
-      return [def];
-    }
+    const v = metaNumbers(img, name);
+    return v && v.length && v.every(Number.isFinite) ? v : [def];
   };
   const min = arr('gainmap-min-content-boost', 1);
   const max = arr('gainmap-max-content-boost', 1);
@@ -185,17 +217,12 @@ function copyGainmapMetadata(from: VImage, to: VImage): void {
   for (let i = 0; i < fields.size(); i++) {
     const name = fields.get(i) ?? '';
     if (!name.startsWith('gainmap-') || name === 'gainmap-data') continue;
-    try {
-      const arr = from.getArrayDouble(name);
-      if (arr.length > 1) to.setArrayDouble(name, arr);
-      else to.setDouble(name, arr[0]);
-    } catch {
-      try {
-        to.setInt(name, from.getInt(name));
-      } catch {
-        /* unsupported type: libvips will use its default */
-      }
-    }
+    const t = metaType(from, name);
+    // Same type as the source: libvips' saver reads arrays, doubles and ints differently.
+    if (t === 'arrayDouble') to.setArrayDouble(name, Array.from(from.getArrayDouble(name)));
+    else if (t === 'double') to.setDouble(name, from.getDouble(name));
+    else if (t === 'int') to.setInt(name, from.getInt(name));
+    // anything else: libvips uses its default
   }
 }
 
@@ -207,15 +234,16 @@ function copyGainmapMetadata(from: VImage, to: VImage): void {
 function withUltraHdrXmp(vips: Vips, jpeg: Uint8Array, T: (i: VImage) => VImage): Uint8Array {
   allowLoadersFor(vips, 'jpeg'); // our own output, not user input
   const im = T(vips.Image.newFromBuffer(jpeg, '', { fail_on: 'error' }));
-  const arr = (n: string) => Array.from(im.getArrayDouble(n));
+  const arr = (n: string) => metaNumbers(im, n) ?? [NaN]; // NaN → addUltraHdrXmp refuses (never a bogus XMP)
+  const num = (n: string) => metaNumbers(im, n)?.[0] ?? NaN;
   return addUltraHdrXmp(jpeg, {
     minContentBoost: arr('gainmap-min-content-boost'),
     maxContentBoost: arr('gainmap-max-content-boost'),
     gamma: arr('gainmap-gamma'),
     offsetSdr: arr('gainmap-offset-sdr'),
     offsetHdr: arr('gainmap-offset-hdr'),
-    hdrCapacityMin: im.getDouble('gainmap-hdr-capacity-min'),
-    hdrCapacityMax: im.getDouble('gainmap-hdr-capacity-max'),
+    hdrCapacityMin: num('gainmap-hdr-capacity-min'),
+    hdrCapacityMax: num('gainmap-hdr-capacity-max'),
   });
 }
 
