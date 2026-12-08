@@ -218,6 +218,57 @@
       </div>
     </div>
 
+    <dialog id="adjust" class="sheet" aria-labelledby="adjust-title">
+      <form id="adjust-form" method="dialog">
+        <div class="sheet-head">
+          <span class="sheet-thumb" id="adjust-thumb"></span>
+          <div>
+            <h3 id="adjust-title">Adjust this photo</h3>
+            <small id="adjust-name"></small>
+          </div>
+          <button type="button" class="close" id="adjust-close" aria-label="Close">×</button>
+        </div>
+        <p class="note">Only this photo. Everything else keeps the settings above.</p>
+        <div class="opt">
+          <fieldset class="seg">
+            <legend>When the shape doesn't match</legend>
+            <label><input type="radio" name="a-fit" value="pad" /> Fit whole photo</label>
+            <label><input type="radio" name="a-fit" value="crop" /> Fill &amp; crop</label>
+          </fieldset>
+        </div>
+        <div class="opt" id="a-bg-row">
+          <fieldset class="seg">
+            <legend>Background</legend>
+            <label><input type="radio" name="a-bg" value="blur" /> Blurred photo</label>
+            <label><input type="radio" name="a-bg" value="#ffffff" /> White</label>
+            <label><input type="radio" name="a-bg" value="#000000" /> Black</label>
+            <label><input type="radio" name="a-bg" value="custom" /> Colour <input type="color" id="a-bg-color" value="#f4efe6" aria-label="Custom background colour for this photo" /></label>
+          </fieldset>
+        </div>
+        <div class="opt">
+          <fieldset class="seg">
+            <legend>Position</legend>
+            <label><input type="radio" name="a-anchor" value="start" /> Top / left</label>
+            <label><input type="radio" name="a-anchor" value="center" /> Centre</label>
+            <label><input type="radio" name="a-anchor" value="end" /> Bottom / right</label>
+          </fieldset>
+        </div>
+        <div class="opt">
+          <label class="range">Border <output id="a-border-out">0%</output>
+            <input type="range" id="a-border" min="0" max="15" step="1" value="0" />
+          </label>
+        </div>
+        <div class="opt checks">
+          <label class="switch"><input type="checkbox" id="a-hdr" /><span><b>Keep HDR</b></span></label>
+          <label class="switch"><input type="checkbox" id="a-wide" /><span><b>Keep wide colour</b></span></label>
+        </div>
+        <div class="sheet-actions">
+          <button type="button" class="link" id="adjust-reset">Reset to defaults</button>
+          <button type="submit" class="primary" id="adjust-apply">Apply</button>
+        </div>
+      </form>
+    </dialog>
+
     <p id="fatal" class="fatal" role="alert" hidden></p>
     <script type="module" src="/src/main.ts"></script>
   </body>

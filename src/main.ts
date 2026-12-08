@@ -10,6 +10,7 @@ import { safeUnzip, type ZipBudget } from './zip';
 import { deleteDraft, draftsAvailable, listDrafts, loadDraft, newDraftId, saveDraft, type Draft } from './drafts';
 import { playStories } from './player';
 import { detectPlatform, steps, type PostType } from './post-help';
+import { applyOverrides, describeOverrides, diffOverrides, hasOverrides, pickChoices, sanitizeOverrides, type Overrides, type PhotoChoices } from './overrides';
 
 // ---------------------------------------------------------------------------
 // Tiny DOM helpers. All user-controlled text goes through textContent — never innerHTML.
@@ -132,6 +133,7 @@ interface Item {
   height: number;
   result?: Result;
   error?: string;
+  overrides?: Overrides; // per-photo "Adjust" choices (only what differs from the global settings)
 }
 
 let items: Item[] = [];
@@ -139,6 +141,7 @@ let nextId = 1;
 let busy = false;
 let currentDraft: string | null = null; // draft these items were opened from / last saved to
 let storyStep = 0; // Android step-by-step Story sharing: next one to share
+let lastForced: Partial<ProcessSettings> = {}; // carousel shape decided by the last full conversion
 
 // ---------------------------------------------------------------------------
 // Settings UI
@@ -382,6 +385,8 @@ function renderItems() {
         h('span', { class: 'ord', text: String(idx + 1) }),
         h('span', { class: 'nm', title: it.name, text: it.name.split(/[\\/]/).pop() ?? it.name }),
         h('span', { class: 'dim', text: `${it.width}×${it.height}` }),
+        hasOverrides(it.overrides) && h('span', { class: 'custom-dot', title: `Custom: ${describeOverrides(it.overrides)}`, 'aria-label': 'Custom settings' }),
+        adjustButton(it, 'mv adj', '⚙'),
         items.length > 1 && move(-1, 'earlier', '↑'),
         items.length > 1 && move(1, 'later', '↓'),
         btn,
@@ -427,13 +432,56 @@ function renameResults() {
 // ---------------------------------------------------------------------------
 // Processing
 
+/** Global settings for the worker, and the file-name slug for the post type. */
+function baseSettings(): { settings: ProcessSettings; slug: string; s: ReturnType<typeof readSettings> } {
+  const s = readSettings();
+  const preset = getPreset(s.preset);
+  const slug = readType() === 'reel' ? 'reel-cover-9x16' : preset.slug;
+  const settings: ProcessSettings = { ...s };
+  delete (settings as Partial<typeof s>).numbered;
+  delete (settings as Partial<typeof s>).carousel;
+  return { settings, slug, s };
+}
+
+/** Convert one photo: global settings, then its own overrides, then anything forced (carousel shape). */
+async function convertItem(it: Item, settings: ProcessSettings, slug: string, extra: Partial<ProcessSettings> = {}) {
+  const req: ProcessRequest = {
+    type: 'process',
+    id: it.id,
+    bytes: it.bytes.slice().buffer as ArrayBuffer,
+    kind: it.kind,
+    settings: { ...applyOverrides(settings, it.overrides), ...extra },
+  };
+  const res = await getPool().run(req);
+  if (it.result) URL.revokeObjectURL(it.result.url);
+  it.result = undefined;
+  it.error = undefined;
+  if (res.type === 'done') {
+    const stem = `${safeBaseName(it.name)}_${slug}_${res.width}x${res.height}`;
+    const blob = new Blob([res.jpeg], { type: 'image/jpeg' });
+    it.result = {
+      blob,
+      url: URL.createObjectURL(blob),
+      name: `${stem}.jpg`,
+      stem,
+      width: res.width,
+      height: res.height,
+      quality: res.quality,
+      hdr: res.hdr,
+      colour: res.colour,
+      warnings: res.warnings,
+    };
+    return res;
+  }
+  it.error = res.message;
+  return null;
+}
+
 async function processAll() {
   if (busy || items.length === 0) return;
   busy = true;
   renderItems();
-  const s = readSettings();
-  const preset = getPreset(s.preset);
-  const slug = readType() === 'reel' ? 'reel-cover-9x16' : preset.slug;
+  const { settings, slug, s } = baseSettings();
   stale = false;
   const progress = $<HTMLProgressElement>('progress');
   progress.hidden = false;
@@ -447,47 +495,13 @@ async function processAll() {
   }
   renderResults();
 
-  const settings: ProcessSettings = { ...s };
-  delete (settings as Partial<typeof s>).numbered;
-  delete (settings as Partial<typeof s>).carousel;
-
-  const runOne = async (it: Item, _index: number, extra: Partial<ProcessSettings> = {}) => {
-    const req: ProcessRequest = {
-      type: 'process',
-      id: it.id,
-      bytes: it.bytes.slice().buffer as ArrayBuffer,
-      kind: it.kind,
-      settings: { ...settings, ...extra },
-    };
-    const res = await getPool().run(req);
-    if (res.type === 'done') {
-      const stem = `${safeBaseName(it.name)}_${slug}_${res.width}x${res.height}`;
-      const blob = new Blob([res.jpeg], { type: 'image/jpeg' });
-      it.result = {
-        blob,
-        url: URL.createObjectURL(blob),
-        name: `${stem}.jpg`,
-        stem,
-        width: res.width,
-        height: res.height,
-        quality: res.quality,
-        hdr: res.hdr,
-        colour: res.colour,
-        warnings: res.warnings,
-      };
-      return res;
-    }
-    it.error = res.message;
-    return null;
-  };
-
-  const queue = items.map((it, i) => ({ it, i }));
+  const queue = [...items];
   let forced: Partial<ProcessSettings> = {};
   // Carousel in "keep ratio" mode: the first photo decides the shape for all others.
   if (s.carousel && s.preset === 'auto' && queue.length > 1) {
     while (queue.length) {
-      const { it, i } = queue.shift()!;
-      const r = await runOne(it, i);
+      const it = queue.shift()!;
+      const r = await convertItem(it, settings, slug);
       progress.value++;
       renameResults();
       renderResults();
@@ -498,11 +512,12 @@ async function processAll() {
       }
     }
   }
+  lastForced = forced;
 
   await Promise.all(
     Array.from({ length: poolSize }, async () => {
-      for (let job = queue.shift(); job; job = queue.shift()) {
-        await runOne(job.it, job.i, forced);
+      for (let it = queue.shift(); it; it = queue.shift()) {
+        await convertItem(it, settings, slug, forced);
         progress.value++;
         renameResults();
         renderResults();
@@ -518,6 +533,24 @@ async function processAll() {
   renderItems();
   renderResults();
   $('out').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+/** Re-convert just one photo (after Adjust), keeping everything else as it is. */
+async function processOne(it: Item) {
+  if (busy || stale || !items.includes(it)) return;
+  busy = true;
+  const { settings, slug } = baseSettings();
+  if (it.result) URL.revokeObjectURL(it.result.url);
+  it.result = undefined;
+  it.error = undefined;
+  renderItems();
+  renderResults();
+  const isFirstOfAutoCarousel = readSettings().carousel && readSettings().preset === 'auto' && items[0] === it;
+  await convertItem(it, settings, slug, isFirstOfAutoCarousel ? {} : lastForced);
+  busy = false;
+  renameResults();
+  renderItems();
+  renderResults();
 }
 
 function overlays(fr: HTMLElement, w: number, hgt: number, isStory: boolean) {
@@ -580,19 +613,20 @@ function renderResults() {
           frame,
           h('span', { class: 'nm', text: r.name }),
           h('span', { class: 'meta', title: `JPEG quality ${r.quality}` }, h('span', { text: `${r.width}×${r.height}` }), h('span', { text: fmtBytes(r.blob.size) })),
-          (r.hdr || r.colour === 'p3') &&
+          (r.hdr || r.colour === 'p3' || hasOverrides(it.overrides)) &&
             h(
               'span',
               { class: 'badges' },
+              hasOverrides(it.overrides) && h('span', { class: 'badge custom', text: 'Custom', title: describeOverrides(it.overrides) }),
               r.hdr && h('span', { class: 'badge hdr', text: 'Ultra HDR', title: 'Gain-map JPEG: brighter highlights on HDR screens' }),
               r.colour === 'p3' && h('span', { class: 'badge p3', text: 'Display P3', title: 'Wide colour kept' }),
             ),
           ...r.warnings.map((w) => h('p', { class: 'warn', text: w })),
-          h('span', { class: 'card-actions' }, saveButton(r), h('a', { class: 'dl', href: r.url, download: r.name, text: 'Download' })),
+          h('span', { class: 'card-actions' }, saveButton(r), h('a', { class: 'dl', href: r.url, download: r.name, text: 'Download' }), adjustButton(it, 'link adj', 'Adjust')),
         );
       }
       if (it.error) {
-        return h('figure', { class: 'card' }, h('span', { class: 'nm', text: safeBaseName(it.name) }), h('p', { class: 'err', text: it.error }));
+        return h('figure', { class: 'card' }, h('span', { class: 'nm', text: safeBaseName(it.name) }), h('p', { class: 'err', text: it.error }), adjustButton(it, 'link adj', 'Adjust'));
       }
       const frame = h('div', { class: 'frame', text: 'Converting…' });
       frame.style.aspectRatio = '4 / 5';
@@ -655,6 +689,85 @@ async function shareNextStory() {
 }
 
 // ---------------------------------------------------------------------------
+// Per-photo "Adjust": fit, background, position, border, HDR and wide colour for one photo
+
+let adjusting: Item | null = null;
+const globalChoices = (): PhotoChoices => pickChoices(readSettings());
+
+function adjustButton(it: Item, cls: string, text: string): HTMLButtonElement {
+  const nm = safeBaseName(it.name);
+  const b = h('button', { type: 'button', class: cls, text, title: 'Adjust this photo', 'aria-label': `Adjust ${nm}` });
+  b.disabled = busy;
+  b.addEventListener('click', () => openAdjust(it));
+  return b;
+}
+
+const radio = (name: string, value: string) => {
+  for (const el of Array.from(document.querySelectorAll<HTMLInputElement>(`#adjust-form input[type="radio"]`))) {
+    if (el.name === name) el.checked = el.value === value;
+  }
+};
+const radioValue = (name: string) =>
+  Array.from(document.querySelectorAll<HTMLInputElement>('#adjust-form input[type="radio"]')).find((el) => el.name === name && el.checked)?.value;
+
+function openAdjust(it: Item) {
+  if (busy) return;
+  adjusting = it;
+  const c = applyOverrides(globalChoices(), it.overrides);
+  radio('a-fit', c.fit);
+  const col = c.background.color.toLowerCase();
+  const preset = c.background.mode === 'blur' ? 'blur' : col === '#ffffff' || col === '#000000' ? col : 'custom';
+  radio('a-bg', preset);
+  if (preset === 'custom') $<HTMLInputElement>('a-bg-color').value = col;
+  radio('a-anchor', c.anchor);
+  $<HTMLInputElement>('a-border').value = String(Math.round(c.border * 100));
+  $<HTMLInputElement>('a-hdr').checked = c.hdr;
+  $<HTMLInputElement>('a-wide').checked = c.wideColour;
+  $('adjust-name').textContent = it.name.split(/[\\/]/).pop() ?? it.name;
+  const thumb = $('adjust-thumb');
+  thumb.replaceChildren();
+  if (it.result) thumb.append(h('img', { src: it.result.url, alt: '' }));
+  $('adjust-reset').hidden = !hasOverrides(it.overrides);
+  $<HTMLButtonElement>('adjust-apply').textContent = it.result && !stale ? 'Apply & convert' : 'Apply';
+  syncAdjustUI();
+  $<HTMLDialogElement>('adjust').showModal();
+}
+
+function readAdjust(): PhotoChoices {
+  const bg = radioValue('a-bg') ?? 'blur';
+  const custom = $<HTMLInputElement>('a-bg-color').value.toLowerCase();
+  const color = bg === 'custom' ? custom : bg === 'blur' ? '#ffffff' : bg;
+  return {
+    fit: radioValue('a-fit') === 'crop' ? 'crop' : 'pad',
+    background: { mode: bg === 'blur' ? 'blur' : 'color', color: /^#[0-9a-f]{6}$/i.test(color) ? color : '#ffffff' },
+    anchor: (['start', 'center', 'end'].includes(radioValue('a-anchor') ?? '') ? radioValue('a-anchor') : 'center') as PhotoChoices['anchor'],
+    border: Number($<HTMLInputElement>('a-border').value) / 100,
+    hdr: $<HTMLInputElement>('a-hdr').checked,
+    wideColour: $<HTMLInputElement>('a-wide').checked,
+  };
+}
+
+function syncAdjustUI() {
+  const c = readAdjust();
+  $('a-border-out').textContent = `${Math.round(c.border * 100)}%`;
+  $('a-bg-row').classList.toggle('dim-off', c.fit === 'crop' && c.border === 0);
+}
+
+function finishAdjust(next: Overrides | undefined) {
+  const it = adjusting;
+  adjusting = null;
+  $<HTMLDialogElement>('adjust').close();
+  if (!it || !items.includes(it)) return;
+  const changed = JSON.stringify(it.overrides ?? {}) !== JSON.stringify(next ?? {});
+  it.overrides = hasOverrides(next) ? next : undefined;
+  if (changed && it.result && !stale) void processOne(it);
+  else {
+    renderItems();
+    renderResults();
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Drafts (IndexedDB, this device only)
 
 /** The form's choices, for a draft. File input excluded. */
@@ -709,6 +822,7 @@ async function saveCurrentDraft() {
           bytes: it.bytes.slice().buffer as ArrayBuffer,
           width: it.width,
           height: it.height,
+          overrides: it.overrides,
           result:
             it.result && !stale
               ? {
@@ -799,7 +913,7 @@ async function openDraft(id: string) {
     const bytes = new Uint8Array(di.bytes);
     const sn = sniff(bytes); // stored bytes are re-checked like any other input
     if (!IMAGE_KINDS.includes(sn.kind) || !sn.width || !sn.height || items.length >= LIMITS.maxImages) continue;
-    const it: Item = { id: nextId++, name: String(di.name ?? 'image'), kind: sn.kind, bytes, width: sn.width, height: sn.height };
+    const it: Item = { id: nextId++, name: String(di.name ?? 'image'), kind: sn.kind, bytes, width: sn.width, height: sn.height, overrides: sanitizeOverrides(di.overrides) };
     const r = di.result;
     if (r && r.jpeg instanceof ArrayBuffer && sniff(new Uint8Array(r.jpeg)).kind === 'jpeg') {
       const blob = new Blob([r.jpeg], { type: 'image/jpeg' });
@@ -953,6 +1067,18 @@ async function init() {
   $('preview-stories').addEventListener('click', () => preview());
   $('share-step').addEventListener('click', () => void shareNextStory());
   $('save-draft').addEventListener('click', () => void saveCurrentDraft());
+  const adjustForm = $<HTMLFormElement>('adjust-form');
+  adjustForm.addEventListener('input', syncAdjustUI);
+  adjustForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    finishAdjust(diffOverrides(globalChoices(), readAdjust()));
+  });
+  $('adjust-reset').addEventListener('click', () => finishAdjust(undefined));
+  $('adjust-close').addEventListener('click', () => {
+    adjusting = null;
+    $<HTMLDialogElement>('adjust').close();
+  });
+  $('adjust').addEventListener('close', () => (adjusting = null));
   void renderDrafts();
   $('clear').addEventListener('click', () => {
     if (busy) return;

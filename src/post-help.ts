@@ -42,7 +42,9 @@ export function steps(type: PostType, n: number, p: Platform): string[] {
         'Avoid messengers: they recompress photos.',
       ];
     return [
-      'On instagram.com, click **Create** and pick the files' + (n > 1 ? `${order} (they become a carousel).` : '.'),
+      type === 'carousel' && n > 1
+        ? `On instagram.com, click **Create** and pick the files${order} (they become a carousel).`
+        : `On instagram.com, click **Create** and pick ${n === 1 ? 'the photo' : 'one photo per post'}.`,
       'Choose **Original** in the crop step so nothing is cut or rescaled.',
       'Skip filters and edits, then **Share**.',
     ];

@@ -23,6 +23,10 @@ Get photos ready for Instagram at the highest quality it accepts. Everything run
   - **Pad**: no cropping. The padding is a blurred copy of the photo by default, or white, black or a custom colour.
   - **Crop**: you choose the anchor (top/left, centre, bottom/right).
   - Either mode can add an optional uniform border.
+- **Adjust per photo**: the ⚙ / *Adjust* button changes one photo's fit, background, position, border, HDR and wide colour, and re-converts only that photo.
+  - The photo keeps only what you changed. Later changes to the global settings still reach everything else.
+  - Adjusted photos get a *Custom* badge, and drafts keep their settings.
+  - Post type, shape and resolution stay global, so a carousel or Story set still matches.
 - Carousel gives every slide the first slide's shape and size. Instagram crops to the first slide anyway, so you choose the shape instead of Instagram.
 - Previews show overlays for the 3:4 profile-grid crop and the Story/Reel UI safe zones.
 - **Stories in sequence**:
@@ -208,6 +212,10 @@ require-trusted-types-for 'script'; trusted-types crispost-worker default; upgra
     - a zip with traversal names, HTML in a file name and a nested zip
   - `make-hdr-fixtures.mjs` adds Ultra HDR, SDR/HDR JPEG XL and Display P3 fixtures.
   - `make-apple-hdr-heic.py` builds iPhone-style HDR HEICs (aux gain map, MakerNote or XMP headroom, rotated primary) and a 10-bit PQ BT.2020 HEIC, using libheif through ctypes.
+  - `overrides.cjs` checks per-photo *Adjust*:
+    - only that photo is re-converted
+    - its setting survives a global re-convert
+    - Reset works, and drafts keep the setting
   - `stories.cjs` checks the Stories flow:
     - order and renumbering
     - the preview player

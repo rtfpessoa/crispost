@@ -32,6 +32,8 @@ describe('posting help', () => {
     expect(steps('story', 4, 'android')[0]).toContain('Share story 1 of 4');
     expect(steps('story', 4, 'desktop').join(' ')).toContain('only posts Stories from its phone app');
     expect(steps('carousel', 5, 'desktop').join(' ')).toContain('Original');
+    expect(steps('carousel', 5, 'desktop')[0]).toContain('carousel');
+    expect(steps('post', 2, 'desktop')[0]).toContain('one photo per post');
     expect(steps('reel', 1, 'ios').join(' ')).toContain('Edit cover');
   });
 });

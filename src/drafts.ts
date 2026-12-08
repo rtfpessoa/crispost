@@ -23,6 +23,7 @@ export interface DraftItem {
   bytes: ArrayBuffer;
   width: number;
   height: number;
+  overrides?: unknown; // per-photo Adjust choices; checked on load (overrides.ts → sanitizeOverrides)
   result?: DraftResult;
 }
 
