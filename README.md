@@ -202,6 +202,36 @@ require-trusted-types-for 'script'; trusted-types crispost-worker default; upgra
     - Ultra HDR structure (MPF + `hdrgm`)
     - that nothing logs a CSP violation or console error
 
+## How it compares (Dec 2026)
+
+We ran the same five photos through two other browser tools: [Insta-fix](https://insta-fix-ashy.vercel.app/) and [InstaCrop](https://instacrop.cliffpanos.com/). The photos were a real photo, a phone photo stored sideways (EXIF orientation 6), a Display P3 photo, an Ultra HDR photo and an iPhone HEIC. Every tool was set to a 4:5 feed post at 1080 × 1350, and we measured the files each one produced.
+
+| | Insta-fix | InstaCrop | Crispost |
+|---|---|---|---|
+| Sizes | Square, landscape and 4:5, all at 1080 | 4:5 and square, at 1080 | Story, Reel cover, Post and Carousel; 3:4; 1440 wide; 1440 × 2560 Stories |
+| JPEG encoding | Browser default: quality ~92, 4:2:0, baseline | Same as Insta-fix | Quality 100, 4:4:4, progressive MozJPEG, kept under 8 MB |
+| Resizing | Canvas, gamma space | [pica](https://github.com/nodeca/pica), gamma space | Lanczos3 in linear light with anti-ringing |
+| PSNR vs a linear-light Lanczos reference (real photo) | 30.8 dB | 33.1 dB | **48.9 dB** |
+| Phone photo stored sideways | ✅ Upright | ❌ Sideways and shrunk inside dark bars | ✅ Upright |
+| Average light level on fine detail (stress test) | +22 % | n/a (wrong orientation) | Within 1 % |
+| Display P3 | Converted to sRGB | Converted to sRGB | Kept as P3 |
+| HDR (Ultra HDR, iPhone HDR) | Dropped | Dropped | Kept (Ultra HDR gain map) |
+| HEIC | ✅ | ❌ Fails in Chrome | ✅ |
+| JPEG XL, AVIF, .zip input | No | No | Yes |
+| Batch | One photo at a time | Yes | Yes |
+| Background for padding | Solid colour | Dark fill | Blurred photo (default), or a colour |
+| EXIF/GPS removed | Yes | Yes | Yes |
+| Security headers (CSP, isolation) | None | None | Full set |
+
+Where the others do better:
+
+- **They load faster.** They are plain canvas apps; Crispost downloads a 4–6 MB processing engine on first visit, which is then cached.
+- **Their files are smaller,** ~0.5 MB against ~1.5 MB for the same photo. That is deliberate here: Instagram recompresses every upload, so Crispost gives it the cleanest starting point while staying under the 8 MB limit.
+- **InstaCrop looks slightly crisper.** Its edge-sharpness score is ~10 % above an unsharpened reference, which suggests it sharpens. Crispost matches the reference. Extra sharpening is a matter of taste; an optional "light sharpen" switch is a possible addition.
+- **InstaCrop gives each image a score** for how well it fits Instagram's rules. Crispost always outputs a compliant size, so it doesn't need one.
+- **Insta-fix accepts paste from the clipboard and TIFF files.**
+- **Both tag their output as sRGB explicitly.** This makes no visible difference, because untagged images are treated as sRGB.
+
 ## Known limitations / ideas
 
 - **Video** (Reels) isn't converted. A future version could use WebCodecs for H.264 1080×1920 at 30 fps.
