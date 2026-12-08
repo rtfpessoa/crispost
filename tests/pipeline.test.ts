@@ -38,7 +38,7 @@ function photo(w: number, h: number) {
 
 const run = (bytes: Uint8Array, settings: ProcessSettings) => {
   const sn = sniff(bytes);
-  return runPipeline(vips, { bytes, kind: sn.kind, nclx: sn.nclx, icc: sn.icc, settings, decodeExternal: (b) => decodeHeic(b) });
+  return runPipeline(vips, { bytes, kind: sn.kind, nclx: sn.nclx, icc: sn.icc, settings, decodeExternal: (b, _k, o) => decodeHeic(b, o) });
 };
 /** Test-side decode (the pipeline re-blocks all loaders after each job). */
 const load = (b: Uint8Array) => {
@@ -241,5 +241,110 @@ describe('Ultra HDR XMP (v1.0 compatibility)', () => {
     const jxl = photo(800, 1000).colourspace('scrgb').linear([3, 3, 3], [0, 0, 0]).jxlsaveBuffer({ Q: 95 });
     const out = await run(jxl, S({ preset: 'portrait45' }));
     expect(latin(out.jpeg)).toContain('hdrgm:GainMapMax');
+  });
+});
+
+describe('Apple HDR HEIC (iPhone gain map) → Ultra HDR', () => {
+  beforeAll(() => configureVips(vips));
+  const fx = (n: string) => new Uint8Array(readFileSync(new URL(`./fixtures/${n}`, import.meta.url)));
+
+  it('converts the aux gain map with headroom from the Apple MakerNote', async () => {
+    const out = await run(fx('apple-hdr.heic'), S({ preset: 'auto', noUpscale: true }));
+    expect([out.width, out.height]).toEqual([640, 480]);
+    expect(out.hdr).toBe(true);
+    expect(out.colour).toBe('p3');
+    const im = load(out.jpeg);
+    expect(im.getString('vips-loader')).toBe('uhdrload_buffer');
+    expect(im.getArrayDouble('gainmap-max-content-boost')[0]).toBeCloseTo(2 ** 2.65, 1);
+    const g = im.gainmap!;
+    const sx = g.width / 640;
+    const sy = g.height / 480;
+    const block = g.crop(Math.round(60 * sx), Math.round(60 * sy), Math.round(200 * sx), Math.round(120 * sy)).avg();
+    const rest = g.crop(Math.round(400 * sx), Math.round(300 * sy), Math.round(200 * sx), Math.round(150 * sy)).avg();
+    expect(block).toBeGreaterThan(200);
+    expect(rest).toBeLessThan(10);
+  });
+
+  it('turns an unrotated gain map with the photo (irot on the primary only), headroom from XMP', async () => {
+    const out = await run(fx('apple-hdr-rot.heic'), S({ preset: 'auto', noUpscale: true }));
+    expect([out.width, out.height]).toEqual([480, 640]);
+    expect(out.hdr).toBe(true);
+    const im = load(out.jpeg);
+    expect(im.getArrayDouble('gainmap-max-content-boost')[0]).toBeCloseTo(4, 1);
+    // The bright block was top-left; a 90° anticlockwise turn puts it bottom-left.
+    const g = im.gainmap!;
+    const q = (x: number, y: number) => g.crop(Math.round(x * g.width), Math.round(y * g.height), Math.round(g.width / 4), Math.round(g.height / 4)).avg();
+    expect(q(0.1, 0.6)).toBeGreaterThan(150);
+    expect(q(0.6, 0.1)).toBeLessThan(10);
+    // the SDR base agrees: the bright block is bottom-left
+    expect(im.crop(60, 400, 80, 120).avg()).toBeGreaterThan(220);
+  });
+
+  it('HDR off → plain SDR JPEG from the same HEIC', async () => {
+    const out = await run(fx('apple-hdr.heic'), S({ preset: 'auto', hdr: false }));
+    expect(out.hdr).toBe(false);
+    expect(load(out.jpeg).getString('vips-loader')).toBe('jpegload_buffer');
+  });
+});
+
+describe('PQ / HLG HDR (AVIF, 10-bit HEIF) → Ultra HDR', () => {
+  beforeAll(() => configureVips(vips));
+  const PQ = (nits: number) => {
+    const m1 = 2610 / 16384, m2 = (2523 / 4096) * 128, c1 = 3424 / 4096, c2 = (2413 / 4096) * 32, c3 = (2392 / 4096) * 32;
+    const y = (nits / 10000) ** m1;
+    return ((c1 + c2 * y) / (1 + c3 * y)) ** m2;
+  };
+  /** 10-bit AVIF holding a 100-nit background and a 1000-nit block (as code values). */
+  const avif = (sig: (n: number) => number) => {
+    const bg = vips.Image.black(400, 300).linear(1, Math.round(sig(100) * 65535));
+    const block = vips.Image.black(150, 100).linear(1, Math.round(sig(1000) * 65535));
+    const one = bg.insert(block, 50, 50).cast('ushort');
+    return one.bandjoin([one, one]).copy({ interpretation: 'rgb16' }).heifsaveBuffer({ compression: 'av1', bitdepth: 10, Q: 95 });
+  };
+  const runNclx = (bytes: Uint8Array, transfer: number, settings = S({ preset: 'auto', noUpscale: true })) =>
+    runPipeline(vips, { bytes, kind: 'avif', nclx: { primaries: 9, transfer }, settings });
+
+  it('PQ AVIF: highlights go into the gain map, diffuse areas stay in the SDR base', async () => {
+    const out = await runNclx(avif(PQ), 16);
+    expect(out.hdr).toBe(true);
+    const im = load(out.jpeg);
+    expect(im.getString('vips-loader')).toBe('uhdrload_buffer');
+    const g = im.gainmap!;
+    const sx = g.width / 400;
+    const gBlock = g.crop(Math.round(80 * sx), Math.round(70 * sx), Math.round(80 * sx), Math.round(50 * sx)).avg();
+    const gBg = g.crop(Math.round(250 * sx), Math.round(200 * sx), Math.round(100 * sx), Math.round(80 * sx)).avg();
+    expect(gBlock).toBeGreaterThan(gBg + 40);
+    // 100 nits ≈ half of reference white → a mid-grey (not black, not clipped) in the base
+    const base = im.crop(250, 200, 100, 80).avg();
+    expect(base).toBeGreaterThan(110);
+    expect(base).toBeLessThan(215);
+  });
+
+  it('HLG AVIF converts too, and HDR off gives a tone-mapped SDR JPEG', async () => {
+    const hlg = (nits: number) => {
+      // inverse of BT.2100 HLG for grey at a 1000-nit display: scene = (nits/1000)^(1/1.2)
+      const e = Math.min(1, (nits / 1000) ** (1 / 1.2));
+      const a = 0.17883277, b = 1 - 4 * a, c = 0.5 - a * Math.log(4 * a);
+      return e <= 1 / 12 ? Math.sqrt(3 * e) : a * Math.log(12 * e - b) + c;
+    };
+    const out = await runNclx(avif(hlg), 18);
+    expect(out.hdr).toBe(true);
+    const sdr = await runNclx(avif(hlg), 18, S({ preset: 'auto', noUpscale: true, hdr: false }));
+    expect(sdr.hdr).toBe(false);
+    const im = load(sdr.jpeg);
+    expect(im.getString('vips-loader')).toBe('jpegload_buffer');
+    expect(im.crop(80, 70, 80, 50).avg()).toBeGreaterThan(im.crop(250, 200, 100, 80).avg() + 20);
+  });
+
+  it('10-bit PQ BT.2020 HEIC (libheif, 16-bit decode, nclx from the file) → Ultra HDR', async () => {
+    const heic = new Uint8Array(readFileSync(new URL('./fixtures/pq.heic', import.meta.url)));
+    const sn = sniff(heic);
+    expect(sn.nclx).toMatchObject({ primaries: 9, transfer: 16 });
+    const out = await run(heic, S({ preset: 'auto', noUpscale: true }));
+    expect(out.hdr).toBe(true);
+    const g = load(out.jpeg).gainmap!;
+    const sx = g.width / 320;
+    expect(g.crop(Math.round(60 * sx), Math.round(60 * sx), Math.round(80 * sx), Math.round(40 * sx)).avg())
+      .toBeGreaterThan(g.crop(Math.round(10 * sx), Math.round(180 * sx), Math.round(60 * sx), Math.round(40 * sx)).avg() + 40);
   });
 });

@@ -65,7 +65,7 @@ self.onmessage = async (ev: MessageEvent<ProcessRequest>) => {
       nclx: req.nclx,
       icc: req.icc,
       settings: req.settings,
-      decodeExternal: (bytes, kind) => (kind === 'heic' ? decodeHeic(bytes) : decodeWithBrowser(bytes)),
+      decodeExternal: (bytes, kind, o) => (kind === 'heic' ? decodeHeic(bytes, o) : decodeWithBrowser(bytes)),
     });
     const jpeg = r.jpeg.buffer as ArrayBuffer;
     const msg: ProcessResponse = { type: 'done', id: req.id, ...r, jpeg };

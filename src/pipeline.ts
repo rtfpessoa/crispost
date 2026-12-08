@@ -22,6 +22,8 @@ import { INSTAGRAM, LIMITS } from './limits';
 import type { ProcessSettings } from './protocol';
 import type { Kind } from './sniff';
 import { addUltraHdrXmp } from './uhdrxmp';
+import { appleGainToRecovery } from './heic-gain';
+import { hdrToScRgb, isHdrTransfer } from './hdr-transfer';
 
 export type Vips = typeof VipsNS;
 type VImage = VipsNS.Image;
@@ -55,6 +57,15 @@ export function configureVips(vips: Vips): void {
   vips.Cache.max(0); // no operation cache: nothing from one photo lingers into the next
 }
 
+/** Pixels decoded outside libvips (HEIC via libheif, BMP via the browser): interleaved RGBA. */
+export type ExternalDecoded = {
+  data: Uint8Array | Uint8ClampedArray | Uint16Array;
+  width: number;
+  height: number;
+  bits?: 8 | 16;
+  appleGain?: { data: Uint8Array; width: number; height: number; headroom: number };
+};
+
 export interface PipelineInput {
   bytes: Uint8Array;
   kind: Kind;
@@ -63,7 +74,7 @@ export interface PipelineInput {
   icc?: Uint8Array;
   settings: ProcessSettings;
   /** Decoders for formats this libvips build can't read: HEIC (HEVC) and BMP. Return RGBA8. */
-  decodeExternal?: (bytes: Uint8Array, kind: Kind) => Promise<{ data: Uint8ClampedArray; width: number; height: number }>;
+  decodeExternal?: (bytes: Uint8Array, kind: Kind, opts: { wantGain: boolean }) => Promise<ExternalDecoded>;
 }
 
 export interface PipelineOutput {
@@ -201,6 +212,45 @@ function withUltraHdrXmp(vips: Vips, jpeg: Uint8Array, T: (i: VImage) => VImage)
   });
 }
 
+/**
+ * Apple HEIC gain map → an Ultra HDR gain map attached to `img`'s metadata.
+ * The recovery mapping is exact (see appleGainToRecovery). libheif applies each item's own
+ * rotation; if the gain map ends up transposed relative to the photo, pick the rotation whose
+ * content correlates best with the photo's luminance (gain maps boost the bright areas).
+ */
+function appleGainImage(vips: Vips, img: VImage, g: NonNullable<ExternalDecoded['appleGain']>, T: (i: VImage) => VImage): VImage | undefined {
+  const rec = appleGainToRecovery(g.data, g.headroom);
+  let gm = T(T(vips.Image.newFromMemory(rec, g.width, g.height, 1, vips.BandFormat.uchar)).copy({ interpretation: 'b-w' }));
+  const ar = Math.log(img.width / img.height);
+  const close = (w: number, h: number) => Math.abs(Math.log(w / h) - ar) < 0.05;
+  if (!close(gm.width, gm.height)) {
+    if (!close(gm.height, gm.width)) return undefined;
+    const small = (x: VImage) => T(T(x.resize(32 / x.width, { vscale: 32 / x.height, kernel: 'linear' })).cast('float'));
+    const lum = small(T(T(img.extractBand(0, { n: 3 })).bandmean()));
+    const corr = (x: VImage) => {
+      const a = T(lum.linear(1, -lum.avg()));
+      const b0 = small(x);
+      const b = T(b0.linear(1, -b0.avg()));
+      const den = a.deviate() * b.deviate();
+      return den > 0 ? T(a.multiply(b)).avg() / den : 0;
+    };
+    const r90 = T(gm.rot('d90'));
+    const r270 = T(gm.rot('d270'));
+    gm = corr(r90) >= corr(r270) ? r90 : r270;
+  }
+  const H = g.headroom;
+  img.setArrayDouble('gainmap-max-content-boost', [H, H, H]);
+  img.setArrayDouble('gainmap-min-content-boost', [1, 1, 1]);
+  img.setArrayDouble('gainmap-gamma', [1, 1, 1]);
+  img.setArrayDouble('gainmap-offset-sdr', [0, 0, 0]);
+  img.setArrayDouble('gainmap-offset-hdr', [0, 0, 0]);
+  img.setDouble('gainmap-hdr-capacity-min', 1);
+  img.setDouble('gainmap-hdr-capacity-max', H);
+  img.setInt('gainmap-use-base-cg', 1);
+  img.setInt('gainmap-scale-factor', Math.max(1, Math.round(img.width / gm.width)));
+  return gm;
+}
+
 // ---------------------------------------------------------------------------
 
 export async function runPipeline(vips: Vips, input: PipelineInput): Promise<PipelineOutput> {
@@ -215,15 +265,28 @@ export async function runPipeline(vips: Vips, input: PipelineInput): Promise<Pip
   try {
     // 1. Load (lazy: only the header is parsed here).
     let img: VImage;
+    let extGain: VImage | undefined; // gain map from an external decoder (Apple HEIC)
     if (input.kind === 'bmp' || input.kind === 'heic') {
       if (!input.decodeExternal) throw new Error(`${input.kind.toUpperCase()} is not supported here.`);
-      const d = await input.decodeExternal(input.bytes, input.kind);
+      const d = await input.decodeExternal(input.bytes, input.kind, { wantGain: s.hdr });
       assertPixels(d.width, d.height);
-      const mem = vips.Image.newFromMemory(new Uint8Array(d.data.buffer, d.data.byteOffset, d.data.byteLength), d.width, d.height, 4, vips.BandFormat.uchar);
-      img = T(T(mem).copy({ interpretation: 'srgb' }));
-      // Opaque photos: drop the all-255 alpha the decoders add.
-      if (T(img.extractBand(3)).min() === 255) img = T(T(img.extractBand(0, { n: 3 })).copy({ interpretation: 'srgb' }));
+      const deep = d.bits === 16;
+      const mem = vips.Image.newFromMemory(
+        deep ? new Uint16Array(d.data.buffer, d.data.byteOffset, d.data.byteLength / 2) : new Uint8Array(d.data.buffer, d.data.byteOffset, d.data.byteLength),
+        d.width,
+        d.height,
+        4,
+        deep ? vips.BandFormat.ushort : vips.BandFormat.uchar,
+      );
+      const interp = deep ? 'rgb16' : 'srgb';
+      img = T(T(mem).copy({ interpretation: interp }));
+      // Opaque photos: drop the all-opaque alpha the decoders add.
+      if (T(img.extractBand(3)).min() === (deep ? 65535 : 255)) img = T(T(img.extractBand(0, { n: 3 })).copy({ interpretation: interp }));
       if (input.icc) img.setBlob('icc-profile-data', input.icc); // HEIC's own profile (e.g. iPhone Display P3)
+      if (d.appleGain) {
+        extGain = appleGainImage(vips, img, d.appleGain, T);
+        if (!extGain) warnings.push('The HDR gain map did not match the photo; saved as SDR.');
+      }
     } else {
       allowLoadersFor(vips, input.kind);
       img = T(vips.Image.newFromBuffer(input.bytes, '', { fail_on: 'error' }));
@@ -235,7 +298,7 @@ export async function runPipeline(vips: Vips, input: PipelineInput): Promise<Pip
     }
 
     const loader = img.getTypeof('vips-loader') ? img.getString('vips-loader') : '';
-    let gain: VImage | undefined;
+    let gain: VImage | undefined = s.hdr ? extGain : undefined;
     if (loader.startsWith('uhdrload') && s.hdr) {
       try {
         gain = T(img.gainmap!);
@@ -243,8 +306,10 @@ export async function runPipeline(vips: Vips, input: PipelineInput): Promise<Pip
         warnings.push('The HDR gain map could not be read; saved as SDR.');
       }
     }
-    if (input.nclx && (input.nclx.transfer === 16 || input.nclx.transfer === 18)) {
-      warnings.push('PQ/HLG HDR in HEIC/AVIF is not converted yet — saved as SDR, highlights may look flat.');
+    if (input.nclx && isHdrTransfer(input.nclx.transfer)) {
+      // PQ / HLG (HDR AVIF, 10-bit camera HEIF): decode the transfer curve to linear light; the
+      // float-HDR path below then lets libultrahdr build the SDR base + gain map.
+      img = hdrToScRgb(vips, img, input.nclx.transfer, input.nclx.primaries, T);
     }
 
     // 2. Orientation (EXIF) — the gain map must turn with the photo.
@@ -386,7 +451,7 @@ export async function runPipeline(vips: Vips, input: PipelineInput): Promise<Pip
     }
     if (quality !== Math.round(s.quality)) warnings.push(`Quality lowered to ${quality} to stay under Instagram's 8 MB limit.`);
     if (L.dst.w > L.src.w * 1.01) warnings.push(`Upscaled ×${(L.dst.w / L.src.w).toFixed(2)} — the original is smaller than the target.`);
-    if (s.hdr && !hdrOut && loader.startsWith('uhdrload')) warnings.push('HDR gain map dropped.');
+    if (s.hdr && !hdrOut && (loader.startsWith('uhdrload') || extGain)) warnings.push('HDR gain map dropped.');
 
     return {
       jpeg: jpeg.slice(),
