@@ -3,7 +3,8 @@ const { chromium } = require('playwright');
 const FX = process.argv[2];
 const OUT = process.argv[3];
 async function run(page, label, setup) {
-  await page.goto('http://localhost:4173/');
+  await page.goto(process.env.APP_URL ?? 'http://localhost:4173/');
+  await page.waitForFunction(() => globalThis.crossOriginIsolated, null, { timeout: 30000 }); // GitHub Pages: one reload via sw.js
   await page.waitForSelector('.preset');
   await page.setInputFiles('#file', ['phone_rotated.jpg', 'panorama.webp', 'iphone.heic', 'logo_transparent.png'].map((f) => `${FX}/${f}`));
   await page.waitForFunction(() => document.querySelector('#count').textContent.startsWith('4'));
@@ -42,7 +43,8 @@ async function run(page, label, setup) {
     await p.dispatchEvent('#border', 'input');
     await p.check('input[name="bg"][value="#000000"]');
   });
-  await page.goto('http://localhost:4173/');
+  await page.goto(process.env.APP_URL ?? 'http://localhost:4173/');
+  await page.waitForFunction(() => globalThis.crossOriginIsolated, null, { timeout: 30000 }); // GitHub Pages: one reload via sw.js
   await page.screenshot({ path: `${OUT}/shot-settings.png`, clip: { x: 0, y: 560, width: 1280, height: 420 } });
   console.log('PROBLEMS:\n  ' + problems.join('\n  '));
   await browser.close();

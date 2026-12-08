@@ -1,4 +1,6 @@
-# InstaPrep
+# Crispost
+
+**Live:** https://rtfpessoa.github.io/crispost/
 
 Get photos ready for Instagram at the highest quality it accepts. Everything runs **in the browser**: photos are never uploaded, and there is no server to attack.
 
@@ -28,9 +30,16 @@ npm run build      # typecheck + production build → dist/ (+ dist/_headers)
 npm run preview    # serve dist/ with the real production security headers
 ```
 
-Deploy `dist/` to any static host. The build writes the security headers to `dist/_headers` (Netlify / Cloudflare Pages format). On other hosts, copy them from `security-headers.ts`.
+### Deploy
 
-**The host must send the COOP/COEP headers.** The image engine (libvips in WebAssembly) uses threads, so it needs `SharedArrayBuffer`, which browsers only enable on cross-origin-isolated pages. Without the headers the app shows an error banner instead of processing.
+The image engine (libvips in WebAssembly) uses threads, so it needs `SharedArrayBuffer`, which browsers only enable on **cross-origin-isolated** pages (COOP + COEP headers), served over HTTPS or from `localhost`.
+
+- **GitHub Pages** (this repo): `.github/workflows/pages.yml` tests, builds with `BASE_PATH=/<repo>/` and deploys on every push to `main`. One-time setup: *Settings → Pages → Source: GitHub Actions*.
+  GitHub Pages can't send custom headers, so the build also ships `sw.js`, a small service worker that adds **all** the security headers (COOP/COEP, CSP, frame and referrer policies) to every same-origin response. On a first visit the page registers it and reloads once; after that it is isolated straight away. The CSP is also in a `<meta>` tag, so even that first load is locked down. The worker never sees your photos: they're read from disk by the page, never fetched.
+- **Netlify / Cloudflare Pages**: deploy `dist/`. The build writes the headers to `dist/_headers`, so the service worker is never needed.
+- **Anything else**: send the headers from `security-headers.ts`, or rely on `sw.js` as on GitHub Pages.
+
+Without isolation the app shows an error banner instead of processing.
 
 ---
 
@@ -141,7 +150,7 @@ Similar open-source projects reviewed: [d4mr/bother](https://github.com/d4mr/bot
 | Zip bombs | Inflated bytes are **counted while inflating**; declared sizes are never trusted. Caps: 150 MiB per entry, 1.5 GiB per batch (shared across all zips), 100:1 compression ratio and 2000 entries. Input is fed in 16 KiB slices, so one callback can allocate at most ~16 MiB before a guard fires. Tests cover zips that lie about their sizes. |
 | Zip slip / path traversal | Nothing is written to a file system. Entry names are only displayed (via `textContent`) and turned into output names by an allow-list sanitiser (`src/names.ts`), with deduplication. |
 | Nested zips, encrypted or exotic entries | Zips inside zips are not opened. Only STORE and DEFLATE entries are accepted. Password-protected (ZipCrypto/AES) entries are found from the central directory and skipped with a message, instead of being inflated as garbage. Junk such as `__MACOSX`, AppleDouble files, `.DS_Store` and `Thumbs.db` is skipped. |
-| XSS via file names or metadata | No `innerHTML` anywhere: all DOM is built with `textContent` and attributes. The CSP has **Trusted Types** turned on (`require-trusted-types-for 'script'`). The only policies (`insta-prep-worker`, and a `default` policy inside the engine worker for wasm-vips' thread workers) allow same-origin script URLs only. |
+| XSS via file names or metadata | No `innerHTML` anywhere: all DOM is built with `textContent` and attributes. The CSP has **Trusted Types** turned on (`require-trusted-types-for 'script'`). The only policies (`crispost-worker`, and a `default` policy inside the engine worker for wasm-vips' thread workers) allow same-origin script URLs only. |
 | Codec exploits (memory bugs in decoders) | Decoders run in **WebAssembly inside a dedicated Web Worker**. Bugs stay in the WASM sandbox, with no file system and no network beyond the CSP. A crashed or hung worker is terminated and replaced, with a 120 s watchdog. |
 | Decoder confusion (a file reaching a parser it wasn't meant for) | libvips normally picks a loader by content, which would expose TIFF, SVG, PDF, FITS, Matlab and others. Here **every loader is blocked** (`operationBlock`) except the single loader for the sniffed type, for the duration of that job. libjxl, which libvips flags as untrusted, only runs for files that really are JPEG XL. HEIC never reaches libvips. Tests cover SVG, TIFF and JXL files claiming to be JPEG. libvips' operation cache is disabled. |
 | Privacy leaks in output | All EXIF, GPS, XMP and maker notes are dropped because the image is re-encoded from pixels. |
@@ -154,7 +163,7 @@ Content-Security-Policy (production):
 default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self';
 img-src 'self' blob:; style-src 'self'; font-src 'none'; manifest-src 'self'; base-uri 'none';
 form-action 'none'; frame-ancestors 'none'; object-src 'none';
-require-trusted-types-for 'script'; trusted-types insta-prep-worker default; upgrade-insecure-requests
+require-trusted-types-for 'script'; trusted-types crispost-worker default; upgrade-insecure-requests
 ```
 
 `'wasm-unsafe-eval'` is the narrowest permission that lets WebAssembly codecs compile. It does not allow JavaScript `eval`.
@@ -182,7 +191,7 @@ require-trusted-types-for 'script'; trusted-types insta-prep-worker default; upg
     - a zip with traversal names, HTML in a file name and a nested zip
   - `make-hdr-fixtures.mjs` adds Ultra HDR, SDR/HDR JPEG XL and Display P3 fixtures.
   - `make-apple-hdr-heic.py` builds iPhone-style HDR HEICs (aux gain map, MakerNote or XMP headroom, rotated primary) and a 10-bit PQ BT.2020 HEIC, using libheif through ctypes.
-  - `smoke.cjs` and `modes.cjs` drive the production build in Chromium under the real CSP. They check:
+  - `smoke.cjs` and `modes.cjs` drive the production build in Chromium under the real CSP (`APP_URL` picks the server, e.g. a GitHub-Pages-style headerless server, where `sw.js` supplies the headers). They check:
     - output dimensions, progressive encoding and 4:4:4 sampling
     - no EXIF, and an ICC profile only where expected
     - Ultra HDR structure (MPF + `hdrgm`)

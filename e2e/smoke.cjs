@@ -9,7 +9,8 @@ const FX = process.argv[2];
   page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
   page.on('crash', () => console.log('PAGE CRASHED'));
   page.on('framenavigated', (f) => { if (f === page.mainFrame()) console.log('NAV', f.url()); });
-  await page.goto('http://localhost:4173/');
+  await page.goto(process.env.APP_URL ?? 'http://localhost:4173/');
+  await page.waitForFunction(() => globalThis.crossOriginIsolated, null, { timeout: 30000 }); // GitHub Pages: one reload via sw.js
   await page.waitForSelector('.preset');
   const files = ['phone_rotated.jpg','tall_screenshot.png','panorama.webp','logo_transparent.png','small.jpg','iphone.heic','photo.avif','ultrahdr.jpg','photo.jxl','hdr.jxl','p3.jpg','apple-hdr.heic','apple-hdr-rot.heic','pq.heic','evil.jpg','pixel_bomb.png','batch.zip','bomb.zip'].map(f => `${FX}/${f}`);
   await page.check('input[name="preset"][value="auto"]');

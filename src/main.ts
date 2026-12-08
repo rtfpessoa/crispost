@@ -42,7 +42,7 @@ const fmtBytes = (n: number) => (n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` 
 type TTPolicy = { createScriptURL(u: string): unknown };
 const tt = (globalThis as unknown as { trustedTypes?: { createPolicy(n: string, r: object): TTPolicy } }).trustedTypes;
 const policy: TTPolicy | null = tt
-  ? tt.createPolicy('insta-prep-worker', {
+  ? tt.createPolicy('crispost-worker', {
       createScriptURL(u: string) {
         const url = new URL(u, location.href);
         if (url.origin !== location.origin) throw new Error('Blocked cross-origin worker');
@@ -61,7 +61,7 @@ class Pool {
   }
   private static spawn(): Worker {
     const url = (policy ? policy.createScriptURL(workerUrl) : workerUrl) as string;
-    return new Worker(url, { type: 'module', name: 'insta-prep' });
+    return new Worker(url, { type: 'module', name: 'crispost' });
   }
   private acquire(): Promise<Worker> {
     const w = this.idle.pop();
@@ -473,11 +473,43 @@ function downloadAll() {
 // ---------------------------------------------------------------------------
 // Wiring
 
-function init() {
+/**
+ * On hosts that can't send COOP/COEP (GitHub Pages), install dist/sw.js, which adds them, and
+ * reload once. Returns true if a reload is on its way. A session flag stops reload loops: if the
+ * page still isn't isolated after the reload, give up and show the error.
+ */
+const ISOLATION_TRY = 'crispost-isolation-reload';
+async function enableIsolation(): Promise<boolean> {
+  let tried = false;
+  try {
+    tried = sessionStorage.getItem(ISOLATION_TRY) === '1';
+    sessionStorage.removeItem(ISOLATION_TRY);
+  } catch {
+    return false; // storage blocked: we couldn't stop a loop, so don't start one
+  }
+  if (globalThis.crossOriginIsolated || tried || !isSecureContext || !('serviceWorker' in navigator)) return false;
+  if (import.meta.env.DEV) return false; // the dev server sends the headers itself
+  const swUrl = `${import.meta.env.BASE_URL}sw.js`;
+  try {
+    await navigator.serviceWorker.register((policy ? policy.createScriptURL(swUrl) : swUrl) as string, {
+      scope: import.meta.env.BASE_URL,
+    });
+    await navigator.serviceWorker.ready;
+  } catch {
+    return false;
+  }
+  sessionStorage.setItem(ISOLATION_TRY, '1');
+  location.reload();
+  return true;
+}
+
+async function init() {
   $('max-images').textContent = String(LIMITS.maxImages);
   if (!globalThis.crossOriginIsolated) {
+    if (await enableIsolation()) return;
     const f = $('fatal');
-    f.textContent = 'This site is missing its COOP/COEP security headers, so the image engine cannot start. Deploy with dist/_headers (see README).';
+    f.textContent =
+      'This page is not cross-origin isolated, so the image engine cannot start. Use a current browser over HTTPS or localhost, with cookies/site data allowed for this site (see README).';
     f.hidden = false;
   }
   buildPresetCards();
@@ -531,4 +563,4 @@ function init() {
   renderItems();
 }
 
-init();
+void init();
