@@ -1,6 +1,7 @@
 import { zipSync } from 'fflate';
 import workerUrl from './worker.ts?worker&url';
-import { autoRatio, type Anchor, type FitMode } from './layout';
+import { autoRatio, frameFromFit, type Anchor, type FitMode, type LayoutSettings } from './layout';
+import { Framer } from './framer';
 import { LIMITS, INSTAGRAM } from './limits';
 import { safeBaseName, uniqueNamer } from './names';
 import { DEFAULT_PRESET, PRESETS, getPreset, type PresetId } from './presets';
@@ -134,6 +135,16 @@ interface Item {
   result?: Result;
   error?: string;
   overrides?: Overrides; // per-photo "Adjust" choices (only what differs from the global settings)
+  preview?: Promise<Preview>; // small upright copy for the framing editor, made on first Adjust
+}
+
+type Preview = { url: string; srcW: number; srcH: number } | { error: string };
+
+/** Forget a photo: free its object URLs. */
+function dropItem(it: Item) {
+  if (it.result) URL.revokeObjectURL(it.result.url);
+  void it.preview?.then((p) => 'url' in p && URL.revokeObjectURL(p.url));
+  it.preview = undefined;
 }
 
 let items: Item[] = [];
@@ -366,7 +377,7 @@ function renderItems() {
       const btn = h('button', { type: 'button', 'aria-label': `Remove ${safeBaseName(it.name)}`, text: '×' });
       btn.addEventListener('click', () => {
         if (busy) return;
-        if (it.result) URL.revokeObjectURL(it.result.url);
+        dropItem(it);
         items = items.filter((x) => x !== it);
         renderItems();
         renderResults();
@@ -698,7 +709,7 @@ function adjustButton(it: Item, cls: string, text: string): HTMLButtonElement {
   const nm = safeBaseName(it.name);
   const b = h('button', { type: 'button', class: cls, text, title: 'Adjust this photo', 'aria-label': `Adjust ${nm}` });
   b.disabled = busy;
-  b.addEventListener('click', () => openAdjust(it));
+  b.addEventListener('click', () => void openAdjust(it));
   return b;
 }
 
@@ -710,16 +721,52 @@ const radio = (name: string, value: string) => {
 const radioValue = (name: string) =>
   Array.from(document.querySelectorAll<HTMLInputElement>('#adjust-form input[type="radio"]')).find((el) => el.name === name && el.checked)?.value;
 
-function openAdjust(it: Item) {
+let framer: Framer | null = null;
+/** Layout settings of the photo being adjusted, before the sheet's own border and frame. */
+let adjustLayout: LayoutSettings | null = null;
+
+/** The framing editor's preview: the whole photo, upright, small (HEIC, JPEG XL, HDR… all work). */
+function previewFor(it: Item): Promise<Preview> {
+  it.preview ??= (async (): Promise<Preview> => {
+    const { settings } = baseSettings();
+    const req: ProcessRequest = {
+      type: 'process',
+      id: -it.id,
+      bytes: it.bytes.slice().buffer as ArrayBuffer,
+      kind: it.kind,
+      settings: { ...settings, hdr: false, wideColour: false, quality: 85, chroma444: false, background: { mode: 'color', color: '#ffffff' }, preview: 1600 },
+    };
+    const res = await getPool().run(req);
+    if (res.type !== 'done') {
+      it.preview = undefined; // try again next time (a crash or timeout may not repeat)
+      return { error: res.message };
+    }
+    return { url: URL.createObjectURL(new Blob([res.jpeg], { type: 'image/jpeg' })), srcW: res.srcW, srcH: res.srcH };
+  })();
+  return it.preview;
+}
+
+/** What a conversion of this photo would force on it (carousel in "keep ratio": the first photo's shape). */
+async function forcedFor(it: Item): Promise<Partial<ProcessSettings>> {
+  const s = readSettings();
+  if (!(s.carousel && s.preset === 'auto' && items.length > 1) || items[0] === it) return {};
+  if (it.result && !stale) return lastForced; // what "Apply & convert" (processOne) will use
+  // Not converted yet: "Convert" will take the shape of the first photo that converts.
+  for (const first of items) {
+    const p = await previewFor(first);
+    if ('url' in p) return { forcedRatio: autoRatio(p.srcW, p.srcH) };
+  }
+  return {};
+}
+
+async function openAdjust(it: Item) {
   if (busy) return;
   adjusting = it;
   const c = applyOverrides(globalChoices(), it.overrides);
-  radio('a-fit', c.fit);
   const col = c.background.color.toLowerCase();
   const preset = c.background.mode === 'blur' ? 'blur' : col === '#ffffff' || col === '#000000' ? col : 'custom';
   radio('a-bg', preset);
   if (preset === 'custom') $<HTMLInputElement>('a-bg-color').value = col;
-  radio('a-anchor', c.anchor);
   $<HTMLInputElement>('a-border').value = String(Math.round(c.border * 100));
   $<HTMLInputElement>('a-hdr').checked = c.hdr;
   $<HTMLInputElement>('a-wide').checked = c.wideColour;
@@ -729,28 +776,61 @@ function openAdjust(it: Item) {
   if (it.result) thumb.append(h('img', { src: it.result.url, alt: '' }));
   $('adjust-reset').hidden = !hasOverrides(it.overrides);
   $<HTMLButtonElement>('adjust-apply').textContent = it.result && !stale ? 'Apply & convert' : 'Apply';
+
+  framer ??= new Framer($('a-framer'));
+  framer.onChange = () => syncAdjustUI();
+  framer.setFrame(c.frame ?? frameFromFit(c.fit, c.anchor));
+  framer.setPhoto(null, 0, 0);
+  framer.setStatus('Loading preview…');
+  adjustLayout = null;
   syncAdjustUI();
   $<HTMLDialogElement>('adjust').showModal();
+
+  const { settings } = baseSettings();
+  const [p, forced] = await Promise.all([previewFor(it), forcedFor(it)]);
+  if (adjusting !== it) return; // closed, or another photo opened meanwhile
+  adjustLayout = { ...applyOverrides(settings, it.overrides), ...forced, frame: undefined };
+  if ('url' in p) {
+    framer.setPhoto(p.url, p.srcW, p.srcH);
+    framer.setStatus('');
+  } else framer.setStatus(`No preview: ${p.error}`);
+  syncAdjustUI();
 }
 
 function readAdjust(): PhotoChoices {
+  const g = globalChoices();
   const bg = radioValue('a-bg') ?? 'blur';
   const custom = $<HTMLInputElement>('a-bg-color').value.toLowerCase();
   const color = bg === 'custom' ? custom : bg === 'blur' ? '#ffffff' : bg;
+  // The editor's frame replaces fit & position; kept only when it differs from what the global
+  // settings give, so a photo left alone keeps following them.
+  // "Differs" means a different picture: Fill on a photo that already has the shape, or a drag
+  // back to where it was, changes nothing and doesn't make the photo custom.
+  const f = framer?.frame;
+  const dflt = frameFromFit(g.fit, g.anchor);
+  const a = framer?.layout(f);
+  const b = framer?.layout(dflt);
+  const differs = a && b ? JSON.stringify(a) !== JSON.stringify(b) : !!f && (f.zoom !== dflt.zoom || f.x !== dflt.x || f.y !== dflt.y);
+  const frame = differs ? f : undefined;
   return {
-    fit: radioValue('a-fit') === 'crop' ? 'crop' : 'pad',
+    fit: g.fit,
     background: { mode: bg === 'blur' ? 'blur' : 'color', color: /^#[0-9a-f]{6}$/i.test(color) ? color : '#ffffff' },
-    anchor: (['start', 'center', 'end'].includes(radioValue('a-anchor') ?? '') ? radioValue('a-anchor') : 'center') as PhotoChoices['anchor'],
+    anchor: g.anchor,
     border: Number($<HTMLInputElement>('a-border').value) / 100,
     hdr: $<HTMLInputElement>('a-hdr').checked,
     wideColour: $<HTMLInputElement>('a-wide').checked,
+    ...(frame ? { frame } : {}),
   };
 }
 
 function syncAdjustUI() {
   const c = readAdjust();
   $('a-border-out').textContent = `${Math.round(c.border * 100)}%`;
-  $('a-bg-row').classList.toggle('dim-off', c.fit === 'crop' && c.border === 0);
+  if (framer && adjustLayout) framer.setSettings({ ...adjustLayout, border: c.border }, c.background);
+  const L = framer?.layout();
+  // The background only shows where the photo doesn't cover the canvas.
+  const padded = L ? L.dst.w < L.outW || L.dst.h < L.outH : true;
+  $('a-bg-row').classList.toggle('dim-off', !padded);
 }
 
 function finishAdjust(next: Overrides | undefined) {
@@ -903,7 +983,7 @@ async function openDraft(id: string) {
     void renderDrafts();
     return;
   }
-  for (const it of items) if (it.result) URL.revokeObjectURL(it.result.url);
+  for (const it of items) dropItem(it);
   items = [];
   $('rejects').replaceChildren();
   applyFormState(d.settings ?? {});
@@ -1082,7 +1162,7 @@ async function init() {
   void renderDrafts();
   $('clear').addEventListener('click', () => {
     if (busy) return;
-    for (const it of items) if (it.result) URL.revokeObjectURL(it.result.url);
+    for (const it of items) dropItem(it);
     items = [];
     stale = false;
     currentDraft = null;

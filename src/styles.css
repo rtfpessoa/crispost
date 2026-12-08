@@ -324,9 +324,35 @@ dialog.sheet::backdrop { background: rgb(10 8 20 / 0.55); }
 .sheet-head .close { width: 40px; height: 40px; padding: 0; font-size: 1.6rem; line-height: 1; background: var(--panel-2); }
 .sheet-actions {
   display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; margin: 1.3rem -1.1rem calc(-1rem - env(safe-area-inset-bottom));
-  padding: 0.75rem 1.1rem calc(0.75rem + env(safe-area-inset-bottom)); position: sticky; bottom: calc(-1rem - env(safe-area-inset-bottom)); background: var(--panel); border-top: 1px solid var(--line);
+  padding: 0.75rem 1.1rem calc(0.75rem + env(safe-area-inset-bottom)); position: sticky; bottom: 0; background: var(--panel); border-top: 1px solid var(--line);
 }
 .sheet-actions .primary { margin-left: auto; padding: 0.75rem 1.4rem; }
+
+/* ---------- framing editor (Adjust) ---------- */
+.framer { display: grid; justify-items: center; gap: 0.6rem; }
+.fr-canvas {
+  position: relative; overflow: hidden; border-radius: 6px; background: #fff; touch-action: none; user-select: none; -webkit-user-select: none;
+  cursor: grab; box-shadow: 0 0 0 1px var(--line), 0 4px 18px rgb(0 0 0 / 0.12); max-width: 100%;
+}
+.framer.dragging .fr-canvas { cursor: grabbing; }
+.fr-canvas:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.fr-bg { position: absolute; inset: 0; overflow: hidden; }
+.fr-bg-img { position: absolute; max-width: none; }
+.fr-clip { position: absolute; overflow: hidden; }
+.fr-img { position: absolute; max-width: none; display: block; -webkit-user-drag: none; pointer-events: none; }
+.fr-thirds {
+  position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity 0.15s;
+  background:
+    linear-gradient(to right, transparent calc(33.333% - 0.5px), rgb(255 255 255 / 0.7) calc(33.333% - 0.5px), rgb(255 255 255 / 0.7) calc(33.333% + 0.5px), transparent calc(33.333% + 0.5px), transparent calc(66.667% - 0.5px), rgb(255 255 255 / 0.7) calc(66.667% - 0.5px), rgb(255 255 255 / 0.7) calc(66.667% + 0.5px), transparent calc(66.667% + 0.5px)),
+    linear-gradient(to bottom, transparent calc(33.333% - 0.5px), rgb(255 255 255 / 0.7) calc(33.333% - 0.5px), rgb(255 255 255 / 0.7) calc(33.333% + 0.5px), transparent calc(33.333% + 0.5px), transparent calc(66.667% - 0.5px), rgb(255 255 255 / 0.7) calc(66.667% - 0.5px), rgb(255 255 255 / 0.7) calc(66.667% + 0.5px), transparent calc(66.667% + 0.5px));
+}
+.framer.dragging .fr-thirds, .fr-canvas:focus-visible .fr-thirds { opacity: 1; }
+.fr-status { position: absolute; inset: 0; display: grid; place-items: center; padding: 1rem; text-align: center; font-size: 0.85rem; color: var(--muted); background: var(--panel-2); }
+.fr-controls { display: flex; align-items: center; gap: 0.5rem; width: 100%; max-width: 440px; }
+.fr-controls .fr-zoom { flex: 1; min-width: 0; accent-color: var(--accent); }
+.fr-btn { padding: 0.45rem 0.75rem; font-size: 0.82rem; background: var(--panel-2); border-radius: 999px; }
+.fr-info { margin: 0; font-size: 0.8rem; color: var(--muted); text-align: center; min-height: 1.2em; }
+.fr-info.warn { color: var(--warn); }
 
 dialog.player { padding: 0; border: 0; background: transparent; max-width: none; max-height: none; width: 100vw; height: 100dvh; margin: 0; }
 dialog.player::backdrop { background: rgb(0 0 0 / 0.92); }

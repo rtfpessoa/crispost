@@ -31,4 +31,17 @@ describe('per-photo overrides', () => {
   it('describes the changes in words', () => {
     expect(describeOverrides({ fit: 'crop', background: { mode: 'color', color: '#000000' }, hdr: false })).toBe('Fill & crop · black background · HDR off');
   });
+
+  it('frame: stored only when chosen, validated from storage, described', () => {
+    const frame = { zoom: 0.5, x: 0.2, y: 0.5 };
+    expect(diffOverrides(global, { ...global, frame })).toEqual({ frame });
+    expect(diffOverrides(global, { ...global, frame: undefined })).toEqual({});
+    expect(applyOverrides({ ...global, quality: 90 }, { frame })).toEqual({ ...global, quality: 90, frame });
+    expect(sanitizeOverrides({ frame: { zoom: 7, x: -1, y: 0.33333333 } })).toEqual({ frame: { zoom: 2, x: 0, y: 0.3333 } });
+    expect(sanitizeOverrides({ frame: { zoom: 'a', x: 0, y: 0 } })).toBeUndefined();
+    expect(sanitizeOverrides({ frame: { zoom: NaN, x: 0, y: 0 } })).toBeUndefined();
+    expect(describeOverrides({ frame })).toBe('Between fit & fill, moved');
+    expect(describeOverrides({ frame: { zoom: 1, x: 0.5, y: 0.5 } })).toBe('Fill & crop');
+    expect(describeOverrides({ frame: { zoom: 1.5, x: 0.5, y: 0.5 }, anchor: 'start' })).toBe('Zoomed in ×2.0');
+  });
 });

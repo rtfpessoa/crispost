@@ -60,7 +60,8 @@ const done = (page, n) =>
   await page.waitForSelector('dialog#adjust[open]');
   check((await page.$eval('#adjust-apply', (b) => b.textContent)) === 'Apply & convert', 'sheet offers Apply & convert');
   await page.screenshot({ path: `${OUT}/adjust-sheet.png` });
-  await page.click('#adjust-form label:has(input[name="a-fit"][value="crop"])');
+  await page.waitForFunction(() => document.querySelector('.fr-img')?.complete && document.querySelector('.fr-status').hidden);
+  await page.click('.fr-btn[data-act="fill"]');
   await page.click('#adjust-apply');
   await done(page, 2);
   const a2 = await top(page, 1);

@@ -23,7 +23,9 @@ Get photos ready for Instagram at the highest quality it accepts. Everything run
   - **Pad**: no cropping. The padding is a blurred copy of the photo by default, or white, black or a custom colour.
   - **Crop**: you choose the anchor (top/left, centre, bottom/right).
   - Either mode can add an optional uniform border.
-- **Adjust per photo**: the ⚙ / *Adjust* button changes one photo's fit, background, position, border, HDR and wide colour, and re-converts only that photo.
+- **Adjust per photo**: the ⚙ / *Adjust* button changes one photo's framing, background, border, HDR and wide colour, and re-converts only that photo.
+  - **Framing editor**: the photo inside the final shape, exactly as it will be converted. Drag it into place, and zoom anywhere from **Fit** (whole photo) through **Fill** (no bands) to 4× past fill. In between, one side is cropped and the other padded, and both can be moved. Pinch, Ctrl/⌘ + scroll, or the keyboard (arrows move, + and − zoom) work too.
+  - It works for every input format (the preview comes from the same engine, upright), and shows how much of the photo is kept and when zooming in would enlarge it.
   - The photo keeps only what you changed. Later changes to the global settings still reach everything else.
   - Adjusted photos get a *Custom* badge, and drafts keep their settings.
   - Post type, shape and resolution stay global, so a carousel or Story set still matches.
@@ -216,6 +218,11 @@ require-trusted-types-for 'script'; trusted-types crispost-worker default; upgra
     - only that photo is re-converted
     - its setting survives a global re-convert
     - Reset works, and drafts keep the setting
+  - `framing.cjs` checks the framing editor in the app:
+    - drag and zoom between fit and fill, and the converted photo matches the editor (mean difference under 4/255)
+    - re-open, global shape change, drafts and Reset keep or drop the frame as they should
+    - EXIF-rotated and HEIC previews, the carousel's shared shape, and the sheet on a phone
+  - `framer.cjs` drives the editor on its own (`e2e/framer/`, no app): mouse, Ctrl + wheel, keyboard and touch pinch. `tests/framer-compare.test.ts` then converts the same frames with the real pipeline and compares them with its screenshots (opt-in: `FRAMER_CASES=<out-dir> FX=<fixtures>`).
   - `stories.cjs` checks the Stories flow:
     - order and renumbering
     - the preview player

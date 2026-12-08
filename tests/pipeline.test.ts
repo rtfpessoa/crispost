@@ -194,6 +194,66 @@ describe('pipeline (libvips)', () => {
   });
 });
 
+describe('framing (Adjust: zoom & position)', () => {
+  beforeAll(() => configureVips(vips));
+  const px = (im: ReturnType<typeof load>, x: number, y: number) => im.getpoint(x, y).map((v) => Math.round(v));
+
+  it('between fit and fill: sides cropped where x says, photo placed where y says', async () => {
+    const src = photo(4000, 1000).jpegsaveBuffer({ Q: 95 }); // red rises left → right
+    const at = async (x: number, y: number) => load((await run(src, S({ preset: 'portrait45', frame: { zoom: 0.5, x, y } }))).jpeg);
+    const left = await at(0, 1);
+    expect([left.width, left.height]).toEqual([1080, 1350]);
+    expect(px(left, 540, 5)).toEqual([255, 255, 255]); // padding on top (photo pushed to the bottom)
+    expect(px(left, 540, 1345)[0]).toBeLessThan(200); // photo at the bottom
+    expect(px(left, 3, 1300)[0]).toBeLessThan(8); // left edge of the photo kept
+    const right = await at(1, 0);
+    expect(px(right, 540, 1345)).toEqual([255, 255, 255]); // padding below
+    expect(px(right, 1076, 40)[0]).toBeGreaterThan(247); // right edge of the photo kept
+    expect(px(right, 3, 40)[0]).toBeGreaterThan(20); // left part cropped away
+  });
+
+  it('zoomed in: both axes cropped, warns when enlarging past the original', async () => {
+    const out = await run(photo(1080, 1350).jpegsaveBuffer({ Q: 95 }), S({ preset: 'portrait45', noUpscale: true, frame: { zoom: 1.5, x: 0, y: 0 } }));
+    expect([out.width, out.height]).toEqual([1080, 1350]);
+    expect(out.warnings.join()).toMatch(/Enlarged ×2\.00/);
+    const im = load(out.jpeg);
+    expect(px(im, 1076, 3)[0]).toBeLessThan(140); // only the left half of the red ramp
+  });
+
+  it('Ultra HDR gain map follows a mixed crop + pad', async () => {
+    const hdr = photo(4000, 1000).colourspace('scrgb').linear([4, 4, 4], [0, 0, 0]);
+    const out = await run(hdr.uhdrsaveBuffer({ Q: 95 }), S({ preset: 'portrait45', frame: { zoom: 0.5, x: 0.2, y: 1 } }));
+    expect(out.hdr).toBe(true);
+    const im = load(out.jpeg);
+    const g = im.gainmap!;
+    expect(g.width / im.width).toBeCloseTo(0.5, 1);
+    expect(g.height / im.height).toBeCloseTo(0.5, 1);
+    expect(g.crop(0, 0, g.width, Math.floor(g.height * 0.1)).avg()).toBeLessThan(5); // padding above: neutral
+    expect(g.crop(0, Math.floor(g.height * 0.9), g.width, Math.floor(g.height * 0.1)).avg()).toBeGreaterThan(20); // photo: boost
+  });
+
+  it('blurred background around a framed photo', async () => {
+    const out = await run(photo(4000, 1000).jpegsaveBuffer({ Q: 95 }), S({ preset: 'story', background: { mode: 'blur', color: '#ffffff' }, frame: { zoom: 0.4, x: 0.5, y: 0 } }));
+    const im = load(out.jpeg);
+    expect([im.width, im.height]).toEqual([1080, 1920]);
+    expect(im.crop(0, 1700, 1080, 200).deviate()).toBeGreaterThan(2); // blurred photo below, not flat
+  });
+
+  it('preview mode: whole photo, upright, small, full size reported', async () => {
+    const src = photo(3000, 2000).jpegsaveBuffer({ Q: 90 });
+    const im0 = load(src).copy();
+    im0.setInt('orientation', 6);
+    const rotated = im0.jpegsaveBuffer({ Q: 90, keep: 'exif' });
+    const out = await run(rotated, S({ preset: 'square', fit: 'crop', hdr: false, wideColour: false, quality: 85, preview: 800 }));
+    expect([out.srcW, out.srcH]).toEqual([2000, 3000]);
+    expect([out.width, out.height]).toEqual([533, 800]);
+    expect(out.colour).toBe('srgb');
+    const hdrSrc = photo(2000, 1000).colourspace('scrgb').linear([4, 4, 4], [0, 0, 0]).uhdrsaveBuffer({ Q: 95 });
+    const p = await run(hdrSrc, S({ hdr: false, wideColour: false, preview: 400 }));
+    expect([p.width, p.height, p.hdr]).toEqual([400, 200, false]);
+  });
+});
+
 describe('Ultra HDR XMP (v1.0 compatibility)', () => {
   beforeAll(() => configureVips(vips));
   const latin = (b: Uint8Array) => new TextDecoder('latin1').decode(b);

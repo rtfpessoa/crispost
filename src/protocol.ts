@@ -14,6 +14,11 @@ export interface ProcessSettings extends LayoutSettings {
   hdr: boolean;
   /** Keep Display P3 when the source is wide-gamut (else convert to sRGB). */
   wideColour: boolean;
+  /**
+   * Preview for the Adjust editor: the whole photo, upright, at most this many pixels on its long
+   * side, no layout. srcW/srcH in the reply are still the full (oriented) size.
+   */
+  preview?: number;
 }
 
 export interface ProcessRequest {

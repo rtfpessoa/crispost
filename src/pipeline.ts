@@ -350,8 +350,8 @@ export async function runPipeline(vips: Vips, input: PipelineInput): Promise<Pip
     }
 
     const loader = img.getTypeof('vips-loader') ? img.getString('vips-loader') : '';
-    let gain: VImage | undefined = s.hdr ? extGain : undefined;
-    if (loader.startsWith('uhdrload') && s.hdr) {
+    let gain: VImage | undefined = s.hdr && !s.preview ? extGain : undefined;
+    if (loader.startsWith('uhdrload') && s.hdr && !s.preview) {
       try {
         gain = T(img.gainmap!);
       } catch {
@@ -366,6 +366,14 @@ export async function runPipeline(vips: Vips, input: PipelineInput): Promise<Pip
       const g = T(gain.copy());
       g.setInt('orientation', orient);
       gain = T(g.autorot());
+    }
+
+    const fullW = img.width;
+    const fullH = img.height;
+    if (s.preview) {
+      // Editor preview: shrink first, so a 48 MP photo costs no more than a small one from here on.
+      const f = s.preview / Math.max(fullW, fullH);
+      if (f < 1) img = T(img.resize(f, { kernel: 'linear' }));
     }
 
     // 3. Colour management → linear-light float in the output primaries (P3 or sRGB).
@@ -416,7 +424,10 @@ export async function runPipeline(vips: Vips, input: PipelineInput): Promise<Pip
     }
 
     // 4. Geometry.
-    const L = computeLayout(lin.width, lin.height, s);
+    const whole = { x: 0, y: 0, w: lin.width, h: lin.height };
+    const L = s.preview
+      ? { outW: lin.width, outH: lin.height, src: whole, dst: whole, cropped: false, padded: false }
+      : computeLayout(lin.width, lin.height, s);
     const exact = (im: VImage, w: number, h: number): VImage => {
       if (im.width === w && im.height === h) return im;
       // libvips rounds output sizes; fix a possible ±1 px drift without resampling again.
@@ -548,7 +559,10 @@ export async function runPipeline(vips: Vips, input: PipelineInput): Promise<Pip
       }
     }
     if (quality !== Math.round(s.quality)) warnings.push(`Quality lowered to ${quality} to stay under Instagram's 8 MB limit.`);
-    if (L.dst.w > L.src.w * 1.01) warnings.push(`Upscaled ×${(L.dst.w / L.src.w).toFixed(2)} — the original is smaller than the target.`);
+    if (L.dst.w > L.src.w * 1.01) {
+      const x = (L.dst.w / L.src.w).toFixed(2);
+      warnings.push(s.frame && s.frame.zoom > 1 ? `Enlarged ×${x}: zoomed in past the photo's own resolution.` : `Upscaled ×${x} — the original is smaller than the target.`);
+    }
     if (s.hdr && !hdrOut && (loader.startsWith('uhdrload') || extGain)) warnings.push('HDR gain map dropped.');
 
     return {
@@ -556,8 +570,8 @@ export async function runPipeline(vips: Vips, input: PipelineInput): Promise<Pip
       width: L.outW,
       height: L.outH,
       quality,
-      srcW: lin.width,
-      srcH: lin.height,
+      srcW: fullW,
+      srcH: fullH,
       cropped: L.cropped,
       padded: L.padded,
       hdr: hdrOut,

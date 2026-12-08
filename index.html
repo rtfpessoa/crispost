@@ -228,13 +228,9 @@
           </div>
           <button type="button" class="close" id="adjust-close" aria-label="Close">×</button>
         </div>
-        <p class="note">Only this photo. Everything else keeps the settings above.</p>
+        <p class="note">Only this photo. Drag it into place, zoom between <b>Fit</b> (whole photo) and <b>Fill</b> (no bands), or past Fill to crop in closer.</p>
         <div class="opt">
-          <fieldset class="seg">
-            <legend>When the shape doesn't match</legend>
-            <label><input type="radio" name="a-fit" value="pad" /> Fit whole photo</label>
-            <label><input type="radio" name="a-fit" value="crop" /> Fill &amp; crop</label>
-          </fieldset>
+          <div id="a-framer"></div>
         </div>
         <div class="opt" id="a-bg-row">
           <fieldset class="seg">
@@ -243,14 +239,6 @@
             <label><input type="radio" name="a-bg" value="#ffffff" /> White</label>
             <label><input type="radio" name="a-bg" value="#000000" /> Black</label>
             <label><input type="radio" name="a-bg" value="custom" /> Colour <input type="color" id="a-bg-color" value="#f4efe6" aria-label="Custom background colour for this photo" /></label>
-          </fieldset>
-        </div>
-        <div class="opt">
-          <fieldset class="seg">
-            <legend>Position</legend>
-            <label><input type="radio" name="a-anchor" value="start" /> Top / left</label>
-            <label><input type="radio" name="a-anchor" value="center" /> Centre</label>
-            <label><input type="radio" name="a-anchor" value="end" /> Bottom / right</label>
           </fieldset>
         </div>
         <div class="opt">

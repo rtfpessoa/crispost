@@ -58,4 +58,23 @@ with zipfile.ZipFile(f'{out}/bomb.zip', 'w', zipfile.ZIP_DEFLATED, compresslevel
     with z.open('huge.jpg', 'w', force_zip64=True) as f:
         chunk = b'\0' * (1 << 20)
         for _ in range(300): f.write(chunk)
-for f in sorted(os.listdir(out)): print(f, os.path.getsize(f'{out}/{f}'))
+# Smooth photos for the framing tests (e2e/framer.cjs): big soft markers, no fine detail, so that
+# comparing the editor with the converter tests placement, not resampling of 1-px lines.
+def smooth(w, h):
+    from PIL import ImageFilter
+    small = Image.new('RGB', (64, 64)); sp = small.load()
+    for y in range(64):
+        for x in range(64): sp[x, y] = (int(40 + 180*x/63), int(60 + 150*y/63), int(200 - 120*(x + y)/126))
+    im = small.resize((w, h), Image.BILINEAR); d = ImageDraw.Draw(im); m = min(w, h)
+    d.ellipse((w*0.05, h*0.08, w*0.05 + m*0.25, h*0.08 + m*0.25), fill=(250, 220, 0))
+    d.rectangle((w*0.7, h*0.6, w*0.7 + m*0.2, h*0.6 + m*0.3), fill=(20, 20, 30))
+    d.ellipse((w*0.45, h*0.4, w*0.45 + m*0.15, h*0.4 + m*0.15), fill=(230, 40, 60))
+    return im.filter(ImageFilter.GaussianBlur(max(2, m//300)))
+os.makedirs(f'{out}/smooth', exist_ok=True)
+smooth(8000, 2000).save(f'{out}/smooth/panorama.jpg', quality=95)
+ex = Image.Exif(); ex[0x0112] = 6
+smooth(4032, 3024).save(f'{out}/smooth/phone_rotated.jpg', quality=95, exif=ex.tobytes())
+smooth(2400, 1800).save(f'{out}/smooth/p3.jpg', quality=95)
+smooth(2000, 1500).save(f'{out}/smooth/photo.jpg', quality=95)
+smooth(1170, 2532).save(f'{out}/smooth/tall_screenshot.png')
+for f in sorted(os.listdir(out)): print(f, os.path.getsize(f'{out}/{f}') if os.path.isfile(f'{out}/{f}') else 'dir')
