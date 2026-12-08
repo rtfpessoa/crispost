@@ -296,7 +296,6 @@ function acceptImage(name: string, bytes: Uint8Array): void {
   if (sn.width > LIMITS.maxSide || sn.height > LIMITS.maxSide || sn.width * sn.height > LIMITS.maxPixels) {
     return reject(name, `${sn.width}×${sn.height} exceeds the ${LIMITS.maxPixels / 1e6} MP safety limit.`);
   }
-  if (sn.kind === 'gif') reject(name, 'animated GIFs: only the first frame is used.', true);
   items.push({ id: nextId++, name, kind: sn.kind, bytes, width: sn.width, height: sn.height });
 }
 

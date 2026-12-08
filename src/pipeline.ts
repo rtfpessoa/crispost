@@ -23,7 +23,7 @@ import type { ProcessSettings } from './protocol';
 import type { Kind } from './sniff';
 import { addUltraHdrXmp } from './uhdrxmp';
 import { appleGainToRecovery } from './heic-gain';
-import { hdrToLinear, isHdrTransfer, isWidePrimaries, sdrAndGain, setGainMetadata } from './hdr-transfer';
+import { hdrToLinear, isHdrTransfer, isWidePrimaries, linear709To, sdrAndGain, setGainMetadata } from './hdr-transfer';
 import { adobeRgbIcc, isWideProfile } from './icc';
 
 export type Vips = typeof VipsNS;
@@ -110,6 +110,21 @@ function linearSrgbToP3([r, g, b]: number[]): number[] {
     0.0331941 * r + 0.9668058 * g + 0.0000001 * b,
     0.0170827 * r + 0.0723974 * g + 0.9105199 * b,
   ];
+}
+
+/**
+ * 10/12-bit AVIF/HEIF through libvips comes back MSB-aligned in 16 bit (10-bit white = 65472,
+ * not 65535): rescale to full range so white is white and PQ/HLG code values are exact.
+ */
+export function fullRange16(img: VImage, T: (i: VImage) => VImage): VImage {
+  if (img.format !== 'ushort') return img;
+  const loader = img.getTypeof('vips-loader') ? img.getString('vips-loader') : '';
+  if (!loader.startsWith('heifload')) return img; // other loaders already return full-range 16 bit
+  const field = img.getTypeof('bits-per-sample') ? 'bits-per-sample' : img.getTypeof('heif-bitdepth') ? 'heif-bitdepth' : '';
+  const bits = field ? img.getInt(field) : 16;
+  if (bits <= 8 || bits >= 16) return img;
+  const k = 65535 / (((1 << bits) - 1) << (16 - bits));
+  return T(T(T(img.linear(k, 0.5)).cast('ushort')).copy({ interpretation: img.interpretation }));
 }
 
 function hexToLinear(hex: string, space: 'srgb' | 'p3'): number[] {
@@ -316,6 +331,7 @@ export async function runPipeline(vips: Vips, input: PipelineInput): Promise<Pip
     } else {
       allowLoadersFor(vips, input.kind);
       img = T(vips.Image.newFromBuffer(input.bytes, '', { fail_on: 'error' }));
+      img = fullRange16(img, T);
       // CICP as the decoder reports it for the image itself (AVIF nclx, JPEG XL colour encoding, PNG cICP).
       if (img.getTypeof('cicp-transfer-characteristics') && img.getTypeof('cicp-colour-primaries')) {
         cicp = { primaries: img.getInt('cicp-colour-primaries'), transfer: img.getInt('cicp-transfer-characteristics') };
@@ -329,7 +345,7 @@ export async function runPipeline(vips: Vips, input: PipelineInput): Promise<Pip
     }
     assertPixels(img.width, img.height); // second, authoritative pixel-bomb check before any decoding
     const loaded = img; // keeps the gain-map metadata fields, which later ops don't propagate
-    if (input.kind === 'gif' || img.getTypeof('n-pages') && img.getInt('n-pages') > 1) {
+    if (img.getTypeof('n-pages') && img.getInt('n-pages') > 1) {
       warnings.push('Animated image: only the first frame is used.');
     }
 
@@ -384,7 +400,9 @@ export async function runPipeline(vips: Vips, input: PipelineInput): Promise<Pip
       const sixteen = enc.format === 'ushort';
       enc = T(enc.colourspace(sixteen ? 'rgb16' : 'srgb')); // grey → RGB etc.
       if (enc.hasAlpha()) {
-        const bg = (icc || !cicp ? bgLin : hexToLinear(flattenHex, 'srgb')).map((v) => (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055));
+        // The blend happens in the source's own primaries: express the background colour there.
+        const bgSrc = icc || !cicp ? bgLin : linear709To(hexToLinear(flattenHex, 'srgb'), cicp.primaries);
+        const bg = bgSrc.map((v) => Math.min(1, Math.max(0, v))).map((v) => (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055));
         enc = T(enc.flatten({ background: bg.map((v) => v * (sixteen ? 65535 : 255)) }));
       }
       // P3 shares sRGB's transfer curve, so this linearisation is exact in either space.
@@ -407,7 +425,7 @@ export async function runPipeline(vips: Vips, input: PipelineInput): Promise<Pip
     };
     const crop = (im: VImage, r: Rect) => (r.x === 0 && r.y === 0 && r.w === im.width && r.h === im.height ? im : T(im.crop(r.x, r.y, r.w, r.h)));
     const scale = (im: VImage, w: number, h: number, kernel: string) =>
-      im.width === w && im.height === h ? im : exact(T(im.resize(w / im.width, { vscale: h / im.height, kernel })), w, h);
+      im.width === w && im.height === h ? im : exact(T(im.resize(w / im.width, { vscale: h / im.height, kernel, gap: 0 })), w, h); // gap 0: no box pre-shrink, the kernel sees every pixel
 
     const srcRegion = crop(lin, L.src);
     const content = clampRinging(srcRegion, scale(srcRegion, L.dst.w, L.dst.h, s.resampler), T);
@@ -477,7 +495,9 @@ export async function runPipeline(vips: Vips, input: PipelineInput): Promise<Pip
 
     // Back to 8-bit, tag colour, attach the gain map.
     const hdrOut = s.hdr && !!gainOut;
-    const final = T(T(base.colourspace('srgb')).copy());
+    // Via 16 bit and round-to-nearest: libvips' direct float → 8-bit path is off by one code value
+    // for ~16 % of pixels (its cast truncates).
+    const final = T(T(T(T(base.colourspace('rgb16')).linear(1 / 257, 0.5)).cast('uchar')).copy({ interpretation: 'srgb' }));
     if (colour === 'p3') final.setBlob('icc-profile-data', p3Icc(vips));
     if (gainOut) {
       if (ownGain) setGainMetadata(final, ownGain.maxBoost, Math.max(1, Math.round(final.width / gainOut.width)));
@@ -490,10 +510,9 @@ export async function runPipeline(vips: Vips, input: PipelineInput): Promise<Pip
     // ForeignKeep flags: only the ICC profile (when P3) and, for Ultra HDR, the gain map.
     const keepParts = [...(colour === 'p3' ? ['icc'] : []), ...(hdrOut ? ['gainmap'] : [])];
     const keep = keepParts.length ? keepParts.join('|') : 'none';
-    let jpeg: Uint8Array;
-    for (;;) {
+    const encode = (q: number): Uint8Array => {
       const opts = {
-        Q: quality,
+        Q: q,
         interlace: true,
         optimize_coding: true,
         optimize_scans: true,
@@ -503,9 +522,30 @@ export async function runPipeline(vips: Vips, input: PipelineInput): Promise<Pip
         subsample_mode: s.chroma444 ? 'off' : 'on',
         keep,
       } as const;
-      jpeg = hdrOut ? withUltraHdrXmp(vips, final.uhdrsaveBuffer(opts), T) : final.jpegsaveBuffer(opts);
-      if (jpeg.byteLength <= INSTAGRAM.maxOutputBytes || quality <= 60) break;
-      quality -= 3;
+      return hdrOut ? withUltraHdrXmp(vips, final.uhdrsaveBuffer(opts), T) : final.jpegsaveBuffer(opts);
+    };
+    const fits = (j: Uint8Array) => j.byteLength <= INSTAGRAM.maxOutputBytes;
+    let jpeg = encode(quality);
+    if (!fits(jpeg)) {
+      // Over 8 MB: binary-search the highest quality that fits (every step down costs detail,
+      // even after Instagram's own re-encode), instead of stepping down blindly.
+      let lo = 60, hi = quality - 1;
+      let best: { q: number; j: Uint8Array } | undefined;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        const j = encode(mid);
+        if (fits(j)) {
+          best = { q: mid, j };
+          lo = mid + 1;
+        } else hi = mid - 1;
+      }
+      if (best) {
+        quality = best.q;
+        jpeg = best.j;
+      } else {
+        quality = 60;
+        jpeg = encode(60);
+      }
     }
     if (quality !== Math.round(s.quality)) warnings.push(`Quality lowered to ${quality} to stay under Instagram's 8 MB limit.`);
     if (L.dst.w > L.src.w * 1.01) warnings.push(`Upscaled ×${(L.dst.w / L.src.w).toFixed(2)} — the original is smaller than the target.`);

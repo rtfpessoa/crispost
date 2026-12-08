@@ -82,7 +82,8 @@ Every step aims to avoid losing anything Instagram would otherwise keep (`src/pi
 1. **Identify** the file by content (magic bytes) and read its dimensions from the header, so oversized images are rejected before decoding.
 2. **Decode** with **libvips** (wasm-vips): libjpeg-turbo, libultrahdr, libpng, libwebp, libheif/aom (AVIF), libjxl and giflib.
    - Colour info comes from the decoder, per image: the ICC profile, or the CICP code points (`nclx` in AVIF/HEIF, the colour encoding in JPEG XL, `cICP` in PNG). This covers integer PQ/HLG JPEG XL and PNG as well as AVIF. The CICP fields are cleared after reading, so the saver doesn't re-apply them.
-   - HEIC/HEVC uses **libheif-js** (through libheif's C API), because the wasm-vips build has no HEVC decoder. It decodes the *primary* image at full precision (16-bit for 10-bit camera HEIF, up to 50 MP), and reads that image's own ICC/nclx rather than the first `colr` box in the file.
+   - HEIC/HEVC uses **libheif-js** (through libheif's C API), because the wasm-vips build has no HEVC decoder. It decodes the *primary* image at full precision (16-bit for 10-bit camera HEIF, up to 50 MP), and reads that image's own ICC/nclx rather than the first `colr` box in the file. Chroma is upsampled bilinearly (libheif's default, nearest neighbour, leaves 2×2 colour blocks).
+   - 10/12-bit AVIF comes back from libheif MSB-aligned (10-bit white = 65472); it is rescaled to the full 16-bit range so white is white and PQ/HLG code values are exact.
    - BMP is decoded by the browser.
 3. **Orientation**: EXIF rotation is applied. The Ultra HDR gain map is rotated with the image.
 4. **Colour management**: the embedded ICC profile is converted with LittleCMS at 16 bits per channel, using relative colorimetric intent with black-point compensation.
@@ -91,6 +92,8 @@ Every step aims to avoid losing anything Instagram would otherwise keep (`src/pi
    - Wide-gamut photos (Display P3, Adobe RGB, ProPhoto, Rec.2020) become **Display P3**; everything else becomes sRGB.
    - "Keep wide colour" can be turned off to force sRGB.
 5. **Resample in linear light** (32-bit float scRGB) with **Lanczos3** by default. Resampling gamma-encoded values darkens fine detail and edges.
+   - The kernel sees every source pixel, even for big reductions (48 MP → 1440): libvips' default box pre-shrink above 4× is switched off (`gap: 0`); it cost ~2.5 % of fine detail.
+   - Enlarging (only for photos smaller than the target) uses libvips' bicubic interpolator whichever resampler is selected.
    - **Anti-ringing**: linear-light Lanczos rings visibly around high-contrast edges (dark halos next to bright skies). The result is clamped to the min/max of the source pixels under each output pixel, which removes the halos and keeps the sharpness.
    - Magic Kernel Sharp 2021 is offered as an option. (Meta's published resizer is the 2013 Magic Kernel Sharp; the 2021 version is just a slightly crisper choice here.)
    - Crop maths are in integer source pixels (`src/layout.ts`).
@@ -112,11 +115,12 @@ Every step aims to avoid losing anything Instagram would otherwise keep (`src/pi
    - With "Keep HDR" off, HDR sources get the same roll-off and are saved as plain SDR JPEGs.
    - The Ultra HDR v1.0 XMP (`hdrgm` + GContainer) is added next to libultrahdr's ISO 21496-1 metadata, as Android 15+ cameras write it. Decoders that predate ISO 21496-1 still see the HDR (`src/uhdrxmp.ts`).
 7. **Encode** with **MozJPEG** (libvips `jpegsave`/`uhdrsave`):
-   - **Quality 100** by default. Instagram re-encodes everything, so the file you upload should be as close to lossless as JPEG gets. A 1440×1920 Q100 file is ~2–5 MB, well under the limit.
+   - **Quality 100** by default. Instagram re-encodes everything, so the file you upload should be as close to lossless as JPEG gets. A 1440×1920 Q100 file is ~2–5 MB, well under the limit. In a simulated Instagram re-encode (Q80 4:2:0) a Q100 upload kept 41.7 dB against 33.9 dB for Q97, so every step down shows.
    - **4:4:4 chroma**, so colour edges survive Instagram's own 4:2:0 re-encode better
    - Progressive, with optimised scans and Huffman tables
    - Trellis quantisation, overshoot deringing, and the ImageMagick quant table
-   - If a file would exceed 8 MB, quality drops in steps of 3 until it fits, and the card says so.
+   - If a file would exceed 8 MB (very noisy 1440×2560 photos can), a binary search finds the highest quality that fits, and the card says so.
+   - The float image is rounded to the *nearest* 8-bit value (via 16 bit); libvips' direct float → 8-bit path truncates and left ~16 % of pixels one level off.
 8. **Metadata**: only the ICC profile (when P3) and the gain map are written. No EXIF, GPS, XMP, camera serials or maker notes; the image is re-encoded from pixels. (libultrahdr also writes a small sRGB ICC profile into the gain-map image itself; it describes the map and doesn't affect the photo.)
 
 Each card shows its badges (**Ultra HDR**, **Display P3**) and any warnings: upscaling, quality lowered, HDR dropped, animation reduced to the first frame.
@@ -207,6 +211,10 @@ require-trusted-types-for 'script'; trusted-types crispost-worker default; upgra
 - Animated GIF/WebP: only the first frame is used.
 - TIFF and camera RAW aren't accepted, to keep the attack surface small. Export to JPEG/JXL first.
 - First use downloads the engine (~4 MB gzipped, plus 2 MB for HEIC). After that it's cached.
+- No dithering before the 8-bit encode: very smooth gradients (skies, the blurred background) can show faint 8-bit steps when contrast is pushed. Whether dither would survive Instagram's re-encode is untested.
+- The Display P3 profile written is libvips' compact ICC v4 profile (accurate to ~0.1 %), not Apple's own `Display P3` profile.
+- Gain maps stored inside AVIF or JPEG XL (ISO 21496-1 `tmap`) are not read; those files are treated by their own transfer function.
+- Gain maps the app computes (from PQ/HLG/JPEG XL) are single-channel at half resolution. Single-channel is exact here because the roll-off scales R, G and B by the same factor; full resolution would make the file larger for little visible gain.
 - The anti-ringing clamp adds ~2 s per 48 MP photo.
 - Opening the app from a phone on your LAN (`http://192.168.x.x`) won't work: cross-origin isolation needs `localhost` or HTTPS. Deploy it, or use an HTTPS tunnel.
 - Possible additions:

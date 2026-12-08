@@ -55,6 +55,21 @@ const P3_FROM_709: M3 = [
   [0.017083, 0.072397, 0.91052],
 ];
 const mul = (a: M3, b: M3): M3 => a.map((r) => [0, 1, 2].map((j) => r[0] * b[0][j] + r[1] * b[1][j] + r[2] * b[2][j]));
+function inv3(m: M3): M3 {
+  const [[a, b, c], [d, e, f], [g, h, i]] = m;
+  const A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
+  const det = a * A + b * B + c * C;
+  return [
+    [A / det, -(b * i - c * h) / det, (b * f - c * e) / det],
+    [B / det, (a * i - c * g) / det, -(a * f - c * d) / det],
+    [C / det, -(a * h - b * g) / det, (a * e - b * d) / det],
+  ];
+}
+/** Linear BT.709 RGB → linear RGB in the given CICP primaries (for colours we composite in source space). */
+export function linear709To(rgb: number[], primaries: number): number[] {
+  const m = inv3(TO_709[primaries] ?? I3);
+  return m.map((r) => r[0] * rgb[0] + r[1] * rgb[1] + r[2] * rgb[2]);
+}
 // Luminance weights per primaries (for the HLG OOTF).
 const LUMA: Record<number, number[]> = { 1: [0.2126, 0.7152, 0.0722], 9: [0.2627, 0.678, 0.0593], 11: [0.229, 0.6917, 0.0793], 12: [0.229, 0.6917, 0.0793] };
 

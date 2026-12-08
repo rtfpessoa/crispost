@@ -96,7 +96,19 @@ type Api = ReturnType<typeof api>;
 /** Decode one image handle into a tightly packed buffer. */
 function decodeHandle(a: Api, handle: number, colorspace: number, chroma: number, channel: number, bpp: number) {
   const out = a.alloc(4);
-  a.call('heif_decode_image', handle, out, colorspace, chroma, 0);
+  // Bilinear chroma upsampling (libheif's default here is nearest neighbour, which leaves 2×2
+  // colour blocks). struct heif_decoding_options (v5+, wasm32): color_conversion_options at +28
+  // = { u8 version; i32 downsampling @+4; i32 upsampling @+8; u8 only_use_preferred @+12 }.
+  const opts = a.fn('heif_decoding_options_alloc')();
+  try {
+    if (opts && a.heap()[opts] >= 5) {
+      new DataView(a.heap().buffer).setInt32(opts + 28 + 8, 2, true); // heif_chroma_upsampling_bilinear
+      a.heap()[opts + 28 + 12] = 1;
+    }
+    a.call('heif_decode_image', handle, out, colorspace, chroma, opts);
+  } finally {
+    if (opts) a.fn('heif_decoding_options_free')(opts);
+  }
   const img = a.u32(out);
   try {
     const w = a.fn('heif_image_get_width')(img, channel);

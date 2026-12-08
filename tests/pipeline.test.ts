@@ -2,7 +2,7 @@ import Vips from 'wasm-vips';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { decodeHeic } from '../src/heic';
-import { configureVips, runPipeline, type Vips as VipsT } from '../src/pipeline';
+import { configureVips, fullRange16, runPipeline, type Vips as VipsT } from '../src/pipeline';
 import type { ProcessSettings } from '../src/protocol';
 import { sniff } from '../src/sniff';
 
@@ -409,5 +409,69 @@ describe('resampling quality', () => {
     const im = load(out.jpeg);
     expect(im.min()).toBeGreaterThanOrEqual(26); // JPEG noise only; unclamped linear Lanczos gives ~1
     expect(im.max()).toBeLessThanOrEqual(234);
+  });
+});
+
+describe('precision & encode', () => {
+  beforeAll(() => configureVips(vips));
+
+  it('rounds to the nearest 8-bit value (16-bit source, no resize)', async () => {
+    // 90 flat 16-px stripes of arbitrary 16-bit levels; Q100 4:4:4 reproduces flat blocks exactly.
+    const w = 1440, h = 1440, n = w / 16;
+    const levels = Array.from({ length: n }, (_, i) => (i * 7919 + 123) % 65536);
+    const data = new Uint16Array(w * h * 3);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) data.fill(levels[x >> 4], (y * w + x) * 3, (y * w + x) * 3 + 3);
+    const src = vips.Image.newFromMemory(data, w, h, 3, vips.BandFormat.ushort).copy({ interpretation: 'rgb16' });
+    const out = await run(src.pngsaveBuffer(), S({ preset: 'square', width: 1440, quality: 100 }));
+    const im = load(out.jpeg);
+    expect([im.width, im.height]).toEqual([w, h]);
+    let exact = 0;
+    for (let i = 0; i < n; i++) if (im.getpoint(i * 16 + 8, 700)[1] === Math.round(levels[i] / 257)) exact++;
+    expect(exact / n).toBeGreaterThanOrEqual(0.97);
+  });
+
+  it('10-bit AVIF is rescaled to full 16-bit range (white = 65535, not 65472)', () => {
+    const white = vips.Image.black(64, 64, { bands: 3 }).linear(0, 65535).cast('ushort').copy({ interpretation: 'rgb16' });
+    const avif = white.heifsaveBuffer({ bitdepth: 10, lossless: true, compression: 'av1' });
+    vips.operationBlock('VipsForeignLoad', false);
+    const im = vips.Image.newFromBuffer(avif);
+    expect(im.format).toBe('ushort');
+    expect(im.max()).toBeLessThan(65535); // libheif hands back MSB-aligned samples…
+    const T = (i: typeof im) => i;
+    expect(fullRange16(im, T).max()).toBe(65535); // …which we rescale
+  });
+
+  it('over 8 MB: keeps the highest quality that fits, not a blind step down', async () => {
+    // A very noisy 1440×2560 story: Q100 4:4:4 is over 8 MB.
+    const w = 1440, h = 2560;
+    const n3 = () => vips.Image.gaussnoise(w, h, { sigma: 45, mean: 128 });
+    const noisy = n3().bandjoin([n3(), n3()]).cast('uchar').copy({ interpretation: 'srgb' });
+    const out = await run(noisy.pngsaveBuffer(), S({ preset: 'story', storyWidth: 1440, quality: 100 }));
+    expect(out.jpeg.byteLength).toBeLessThanOrEqual(8 * 1024 * 1024);
+    expect(out.quality).toBeLessThan(100);
+    expect(out.quality).toBeGreaterThanOrEqual(95);
+  }, 300_000);
+
+  it('a still GIF is not reported as animated', async () => {
+    const gif = photo(300, 300).gifsaveBuffer();
+    const out = await run(gif, S());
+    expect(out.warnings.join(' ')).not.toMatch(/Animated/);
+  });
+});
+
+describe('HEIC chroma upsampling', () => {
+  it('is smooth (bilinear), not 2×2 colour blocks (nearest neighbour)', async () => {
+    const d = await decodeHeic(new Uint8Array(readFileSync(new URL('./fixtures/p3.heic', import.meta.url))), {});
+    const { data, width, height } = d;
+    let within = 0, across = 0;
+    // chroma proxy R−G: with nearest-neighbour upsampling it is identical inside each 2-px pair.
+    for (let y = 0; y < height; y++)
+      for (let x = 0; x + 2 < width; x += 2) {
+        const i = (y * width + x) * 4;
+        const c = (k: number) => data[k] - data[k + 1];
+        within += Math.abs(c(i) - c(i + 4));
+        across += Math.abs(c(i + 4) - c(i + 8));
+      }
+    expect(within / across).toBeGreaterThan(0.15); // nearest neighbour gives ~0.01
   });
 });
