@@ -206,6 +206,7 @@ function readSettings(): ProcessSettings & { numbered: boolean; carousel: boolea
     chroma444: $<HTMLInputElement>('chroma').checked,
     hdr: $<HTMLInputElement>('hdr').checked,
     wideColour: $<HTMLInputElement>('wide').checked,
+    sharpen: $<HTMLInputElement>('sharpen').checked,
     resampler: $<HTMLSelectElement>('resampler').value as Resampler,
     background: { mode: bg === 'blur' ? 'blur' : 'color', color: /^#[0-9a-f]{6}$/i.test(color) ? color : '#ffffff' },
     numbered: $<HTMLInputElement>('numbered').checked,

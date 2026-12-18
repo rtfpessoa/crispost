@@ -24,6 +24,7 @@ const S = (o: Partial<ProcessSettings> = {}): ProcessSettings => ({
   background: { mode: 'color', color: '#ffffff' },
   hdr: true,
   wideColour: true,
+  sharpen: false,
   ...o,
 });
 
@@ -397,6 +398,14 @@ describe('PQ / HLG HDR (AVIF, 10-bit HEIF) → Ultra HDR', () => {
     expect(base).toBeLessThan(215);
   });
 
+  it('should keep HDR highlights above SDR white when sharpen is on', async () => {
+    const plain = await runNclx(avif(PQ), 16);
+    const crisp = await runNclx(avif(PQ), 16, S({ preset: 'auto', noUpscale: true, sharpen: true }));
+    expect(crisp.hdr).toBe(true);
+    const boost = (o: typeof plain) => load(o.jpeg).getArrayDouble('gainmap-max-content-boost')[0];
+    expect(boost(crisp)).toBeGreaterThan(boost(plain) * 0.9); // no clip at 1.0 before the HDR split
+  });
+
   it('HLG AVIF converts too, and HDR off gives a tone-mapped SDR JPEG', async () => {
     const hlg = (nits: number) => {
       // inverse of BT.2100 HLG for grey at a 1000-nit display: scene = (nits/1000)^(1/1.2)
@@ -480,6 +489,42 @@ describe('resampling quality', () => {
     const im = load(out.jpeg);
     expect(im.min()).toBeGreaterThanOrEqual(26); // JPEG noise only; unclamped linear Lanczos gives ~1
     expect(im.max()).toBeLessThanOrEqual(234);
+  });
+
+  /** Dark (30) | bright (230) vertical step, as a PNG. */
+  const step = (w: number, h: number) => {
+    const one = vips.Image.xyz(w, h).extractBand(0).more([w / 2]).ifthenelse(230, 30).cast('uchar');
+    return one.bandjoin([one, one]).copy({ interpretation: 'srgb' }).pngsaveBuffer();
+  };
+  /** Largest jump between neighbouring pixels along row y (green channel). */
+  const steepest = (im: ReturnType<typeof load>, y: number) => {
+    let best = 0;
+    for (let x = 1; x < im.width; x++) best = Math.max(best, Math.abs(im.getpoint(x, y)[1] - im.getpoint(x - 1, y)[1]));
+    return best;
+  };
+
+  it('should make edges steeper when sharpen is on', async () => {
+    const src = step(4032, 400);
+    const s = { preset: 'landscape', width: 1440, fit: 'crop', quality: 100 } as const;
+    const soft = load((await run(src, S(s))).jpeg);
+    const crisp = load((await run(src, S({ ...s, sharpen: true }))).jpeg);
+    expect(steepest(crisp, 100)).toBeGreaterThan(steepest(soft, 100) + 10);
+  });
+
+  it('should leave flat areas and the halo bounded when sharpen is on', async () => {
+    const out = await run(step(4032, 400), S({ preset: 'landscape', width: 1440, fit: 'crop', quality: 100, sharpen: true }));
+    const im = load(out.jpeg);
+    expect(Math.abs(im.getpoint(100, 100)[1] - 30)).toBeLessThanOrEqual(1); // far from the edge: untouched
+    expect(Math.abs(im.getpoint(1340, 100)[1] - 230)).toBeLessThanOrEqual(1);
+    expect(im.min()).toBeGreaterThanOrEqual(30 - 20); // capped boost lands near 12.5; room for JPEG noise
+    expect(im.max()).toBeLessThanOrEqual(230 + 18);
+  });
+
+  it('should not sharpen the editor preview', async () => {
+    const src = step(4032, 400);
+    const a = load((await run(src, S({ preview: 800 }))).jpeg);
+    const b = load((await run(src, S({ preview: 800, sharpen: true }))).jpeg);
+    expect(steepest(b, 50)).toBe(steepest(a, 50));
   });
 });
 

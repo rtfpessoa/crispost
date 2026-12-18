@@ -113,6 +113,7 @@ Every step aims to avoid losing anything Instagram would otherwise keep (`src/pi
    - The kernel sees every source pixel, even for big reductions (48 MP → 1440): libvips' default box pre-shrink above 4× is switched off (`gap: 0`); it cost ~2.5 % of fine detail.
    - Enlarging (only for photos smaller than the target) uses libvips' bicubic interpolator whichever resampler is selected.
    - **Anti-ringing**: linear-light Lanczos rings visibly around high-contrast edges (dark halos next to bright skies). The result is clamped to the min/max of the source pixels under each output pixel, which removes the halos and keeps the sharpness.
+   - **Sharpen for screen** (optional, off by default, under Advanced): a light unsharp mask on luminance only, after resizing, like Lightroom's output sharpening for screen. It runs in gamma-encoded space so dark and bright sides get the same halo, and the boost is capped at ~6 % of full scale, so hard edges get a thin halo while fine texture gets the full lift. Padding and the gain map are not sharpened.
    - Magic Kernel Sharp 2021 is offered as an option. (Meta's published resizer is the 2013 Magic Kernel Sharp; the 2021 version is just a slightly crisper choice here.)
    - Crop maths are in integer source pixels (`src/layout.ts`).
    - Padding (solid colour or blurred photo) is composited in linear light too.
@@ -273,7 +274,7 @@ Where the others do better:
 
 - **They load faster.** They are plain canvas apps; Crispost downloads a 4–6 MB processing engine on first visit, which is then cached.
 - **Their files are smaller,** ~0.5 MB against ~1.5 MB for the same photo. That is deliberate here: Instagram recompresses every upload, so Crispost gives it the cleanest starting point while staying under the 8 MB limit.
-- **InstaCrop looks slightly crisper.** Its edge-sharpness score is ~10 % above an unsharpened reference, which suggests it sharpens. Crispost matches the reference. Extra sharpening is a matter of taste; an optional "light sharpen" switch is a possible addition.
+- **InstaCrop looks slightly crisper.** Its edge-sharpness score is ~10 % above an unsharpened reference, which suggests it sharpens. Crispost matches the reference by default; Advanced > Sharpen for screen adds light output sharpening.
 - **InstaCrop gives each image a score** for how well it fits Instagram's rules. Crispost always outputs a compliant size, so it doesn't need one.
 - **Insta-fix accepts paste from the clipboard and TIFF files.**
 - **Both tag their output as sRGB explicitly.** This makes no visible difference, because untagged images are treated as sRGB.
