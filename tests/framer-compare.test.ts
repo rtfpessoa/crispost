@@ -21,7 +21,7 @@ run('framing editor preview = converter output', () => {
       const bytes = new Uint8Array(readFileSync(`${FX}/${c.file}`));
       const settings: ProcessSettings = {
         preset: c.preset, width: 1080, fit: 'pad', anchor: 'center', border: c.border / 100, noUpscale: false,
-        quality: 90, chroma444: true, resampler: 'lanczos3', hdr: false, wideColour: false,
+        quality: 90, chroma444: true, resampler: 'lanczos3', hdr: false, wideColour: false, sharpen: false,
         background: c.bg === 'blur' ? { mode: 'blur', color: '#ffffff' } : { mode: 'color', color: c.bg },
         frame: c.frame,
       };

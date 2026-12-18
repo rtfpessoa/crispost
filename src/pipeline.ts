@@ -318,6 +318,25 @@ function clampRinging(src: VImage, out: VImage, T: (i: VImage) => VImage): VImag
   return T(T(out.maxpair(env('min'))).minpair(env('max')));
 }
 
+/** Output sharpening for screens: small radius, gentle amount, halo capped at ~6 % of full scale. */
+const SHARPEN = { sigma: 0.6, amount: 0.7, limit: 0.06, gamma: 2.2 } as const;
+const LUMA = [0.2126, 0.7152, 0.0722];
+const NO_CEILING = 1e6; // HDR linear values go well above 1.0; only negatives are clamped
+
+/**
+ * Unsharp mask on luminance only (no colour fringes), applied in a gamma-encoded space so the halo is
+ * perceptually even on dark and bright sides. The detail term is capped, so hard edges get a thin,
+ * bounded halo while fine texture gets the full boost. Works on HDR (values above 1.0) unchanged.
+ */
+function sharpenForScreen(lin: VImage, T: (i: VImage) => VImage): VImage {
+  const enc = T(T(lin.clamp({ min: 0, max: NO_CEILING })).pow(1 / SHARPEN.gamma));
+  const y = T(T(enc.linear(LUMA.map((k) => k * LUMA.length), 0)).bandmean()); // weighted sum of R, G, B
+  const detail = T(y.subtract(T(y.gaussblur(SHARPEN.sigma, { precision: 'float' }))));
+  const boost = T(T(detail.linear(SHARPEN.amount, 0)).clamp({ min: -SHARPEN.limit, max: SHARPEN.limit }));
+  const out = T(T(T(enc.add(boost)).clamp({ min: 0, max: NO_CEILING })).pow(SHARPEN.gamma));
+  return T(out.copy({ interpretation: 'scrgb' }));
+}
+
 // ---------------------------------------------------------------------------
 
 export async function runPipeline(vips: Vips, input: PipelineInput): Promise<PipelineOutput> {
@@ -467,7 +486,8 @@ export async function runPipeline(vips: Vips, input: PipelineInput): Promise<Pip
       im.width === w && im.height === h ? im : exact(T(im.resize(w / im.width, { vscale: h / im.height, kernel, gap: 0 })), w, h); // gap 0: no box pre-shrink, the kernel sees every pixel
 
     const srcRegion = crop(lin, L.src);
-    const content = clampRinging(srcRegion, scale(srcRegion, L.dst.w, L.dst.h, s.resampler), T);
+    const resized = clampRinging(srcRegion, scale(srcRegion, L.dst.w, L.dst.h, s.resampler), T);
+    const content = s.sharpen && !s.preview ? sharpenForScreen(resized, T) : resized;
     let canvas: VImage;
     if (L.dst.w === L.outW && L.dst.h === L.outH) canvas = content;
     else if (s.background.mode === 'blur') {
